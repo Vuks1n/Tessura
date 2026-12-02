@@ -97,7 +97,9 @@ The installer is per-user (no administrator prompt) and has these check marks:
 | Desktop shortcut | on | |
 | Start Tessura when Windows starts | off | Runs `tessura-pc.exe --tray` at sign-in: in the tray, no window |
 
-The app icon and the installer pictures come from `installer/art/source.png`
-(`installer/art/make.ps1` crops it, then `cargo tauri icon` makes every size).
+The logo is a vector drawing, `installer/art/logo.svg`. `cargo tauri icon` makes every icon size
+from it, `installer/art/make.ps1` makes the installer pictures and the phone's launcher layers
+(from `logo-mark.svg`, the mosaic without its plate), and `installer/art/cover.ps1` draws the
+cover picture.
 
-Made by Vuks1n. The cover picture is drawn by `installer/art/cover.ps1`.
+Made by Vuks1n.

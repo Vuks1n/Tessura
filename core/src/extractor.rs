@@ -256,11 +256,14 @@ pub struct ArchiveExtractor {
     tools_dir: Option<PathBuf>,
     active: Arc<Mutex<Option<Child>>>,
     cancel: AtomicBool,
+    /// Held for the whole of one extraction. There is one slot for "the extractor that is
+    /// running" and one Stop flag, so a second archive waits its turn instead of sharing them.
+    busy: Mutex<()>,
 }
 
 impl ArchiveExtractor {
     pub fn new(tools_dir: Option<PathBuf>) -> Self {
-        Self { tools_dir, active: Arc::new(Mutex::new(None)), cancel: AtomicBool::new(false) }
+        Self { tools_dir, active: Arc::new(Mutex::new(None)), cancel: AtomicBool::new(false), busy: Mutex::new(()) }
     }
 
     pub fn available(&self) -> Extractors {
@@ -286,6 +289,7 @@ impl ArchiveExtractor {
         free_early: bool,
         on_log: LogFn,
     ) -> ExtractionOutcome {
+        let _one_at_a_time = self.busy.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         self.cancel.store(false, Ordering::SeqCst);
         if part_filenames.is_empty() {
             return ExtractionOutcome::fail("ERROR", "No archive parts specified for extraction.");
@@ -486,7 +490,8 @@ impl ArchiveExtractor {
         let code = loop {
             {
                 let mut guard = self.active.lock().unwrap();
-                let child = guard.as_mut().expect("child registered");
+                // Stop may have taken the process away already; that is an ending, not a crash.
+                let Some(child) = guard.as_mut() else { break 255 };
                 if let Some(status) = child.try_wait()? {
                     *guard = None;
                     break status.code().unwrap_or(255);
@@ -967,6 +972,41 @@ Checksum error in the encrypted file roblox\world.bin. Corrupt file or wrong pas
         assert_eq!(clean_line("Extracting  game/data.bin   \u{8}\u{8}\u{8}\u{8} 42%\r"), r"Extracting  game/data.bin");
         assert_eq!(clean_line("Extracting  game/data.bin                OK "), r"Extracting  game/data.bin                OK");
         assert_eq!(clean_line("Total errors: 2"), "Total errors: 2");
+    }
+
+    /// Two transfers finishing together used to share one "running extractor" slot, and the
+    /// second one took the whole app down. Needs WinRAR installed; skipped otherwise.
+    #[test]
+    fn two_archives_at_once_take_turns() {
+        let rar = Path::new(r"C:\Program Files\WinRAR\Rar.exe");
+        if !rar.is_file() || discover_extractors(None).unrar.is_none() {
+            eprintln!("skipped: WinRAR is not installed");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        for game in ["one", "two"] {
+            let dir = tmp.path().join(game);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("data.bin"), noise(4_000_000)).unwrap();
+            let made = Command::new(rar).args(["a", "-m0", "-ep", "-idq"]).arg(dir.join("game.rar")).arg(dir.join("data.bin")).status().unwrap();
+            assert!(made.success());
+        }
+        let x = ArchiveExtractor::new(None);
+        let names = vec!["game.rar".to_string()];
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = ["one", "two"]
+                .into_iter()
+                .map(|game| {
+                    let (x, names, dir) = (&x, &names, tmp.path().join(game));
+                    s.spawn(move || x.extract_batch(&dir, &dir.join("out"), names, None, false, &|_| {}))
+                })
+                .collect();
+            for job in jobs {
+                let outcome = job.join().expect("an extraction thread panicked");
+                assert!(outcome.success, "{} / {}", outcome.error_detail, outcome.raw_output);
+            }
+        });
+        assert!(tmp.path().join("one/out/data.bin").is_file() && tmp.path().join("two/out/data.bin").is_file());
     }
 
     /// Needs WinRAR installed; skipped otherwise.

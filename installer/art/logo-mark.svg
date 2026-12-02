@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Only the mosaic, nothing behind it. Android draws this over its own navy background,
+       cut to whatever shape the launcher uses; the mark stays inside the safe middle. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a9c8ff"/>
+      <stop offset="1" stop-color="#6f9bf0"/>
+    </linearGradient>
+    <linearGradient id="lit" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e2eafb"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(512 512) scale(0.78) translate(-512 -512)">
+    <rect x="210" y="210" width="364" height="364" rx="66" fill="url(#tile)"/>
+    <rect x="618" y="210" width="196" height="364" rx="58" fill="url(#tile)" opacity="0.6"/>
+    <rect x="210" y="618" width="364" height="196" rx="58" fill="url(#tile)" opacity="0.6"/>
+    <rect x="618" y="618" width="196" height="196" rx="58" fill="url(#lit)"/>
+  </g>
+</svg>

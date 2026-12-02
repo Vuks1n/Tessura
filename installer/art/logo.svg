@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Tessura: a glass tile holding a small mosaic. One big tile, two bars, and a small one
+       in the corner that is lit: the piece that just arrived. -->
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#17326f"/>
+      <stop offset="0.55" stop-color="#0b1838"/>
+      <stop offset="1" stop-color="#060b1c"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="0.16" stop-color="#a9cbff" stop-opacity="0.6"/>
+      <stop offset="0.6" stop-color="#a9cbff" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#a9cbff" stop-opacity="0.5"/>
+    </linearGradient>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a9c8ff"/>
+      <stop offset="1" stop-color="#6f9bf0"/>
+    </linearGradient>
+    <linearGradient id="lit" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e2eafb"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="716" cy="716" r="200" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#a9cbff" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#a9cbff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect x="48" y="48" width="928" height="928" rx="212" fill="url(#plate)"/>
+  <circle cx="716" cy="716" r="200" fill="url(#glow)"/>
+  <rect x="54" y="54" width="916" height="916" rx="206" fill="none" stroke="url(#rim)" stroke-width="12"/>
+
+  <g>
+    <rect x="210" y="210" width="364" height="364" rx="66" fill="url(#tile)"/>
+    <rect x="618" y="210" width="196" height="364" rx="58" fill="url(#tile)" opacity="0.6"/>
+    <rect x="210" y="618" width="364" height="196" rx="58" fill="url(#tile)" opacity="0.6"/>
+    <rect x="618" y="618" width="196" height="196" rx="58" fill="url(#lit)"/>
+  </g>
+</svg>

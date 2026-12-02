@@ -1,8 +1,16 @@
-# Turns the square logo render into: a 1024 px app icon that is just the glass tile,
-# and the two bitmaps the installer shows (side picture and header).
-param([string]$Dir)
+# Makes the pictures that are not icons, from the logo that `cargo tauri icon` rendered:
+#   - the installer's side picture and header (BMP)
+#   - the phone app's launcher layers (Android 8+ draws the mark over a navy background)
+#
+#   cd app; cargo tauri icon ..\installer\art\logo.svg -o icons          (every icon size)
+#   cargo tauri icon ..\installer\art\logo-mark.svg -o <temp folder>      (the mark alone)
+#   powershell -ExecutionPolicy Bypass -File installer\art\make.ps1 -Mark <temp folder>\icon.png
+param([string]$Mark = '')
+$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
-$src = [System.Drawing.Bitmap]::FromFile((Join-Path $Dir 'source.png'))
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$root = Split-Path -Parent (Split-Path -Parent $here)
+$logo = [System.Drawing.Bitmap]::FromFile((Join-Path $root 'app\icons\icon.png'))
 
 function New-Canvas([int]$w, [int]$h) {
   $bmp = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
@@ -10,41 +18,36 @@ function New-Canvas([int]$w, [int]$h) {
   $g.SmoothingMode = 'AntiAlias'; $g.InterpolationMode = 'HighQualityBicubic'; $g.PixelOffsetMode = 'HighQuality'
   return @($bmp, $g)
 }
-
-# --- app icon: only the glass tile, nothing around it ---------------------------------------
-# Measured in source.png: the tile's outer edge runs x 390..863, y 391..851, corner radius 53.
-# Everything outside that rounded shape (the dark backdrop and its glow) becomes see-through.
-$tx = 390.5; $ty = 391.5; $tw = 473.0; $th = 460.0; $tr = 53.0
-$size = 1024
-$scale = ($size * 0.94) / $tw                 # 3% clear space left and right
-$pair = New-Canvas $size $size; $icon = $pair[0]; $g = $pair[1]
-$g.TranslateTransform(($size - $tw * $scale) / 2, ($size - $th * $scale) / 2)
-$g.ScaleTransform($scale, $scale)
-$g.TranslateTransform(-$tx, -$ty)
-$d = $tr * 2
-$path = New-Object System.Drawing.Drawing2D.GraphicsPath
-$path.AddArc($tx, $ty, $d, $d, 180, 90); $path.AddArc($tx + $tw - $d, $ty, $d, $d, 270, 90)
-$path.AddArc($tx + $tw - $d, $ty + $th - $d, $d, $d, 0, 90); $path.AddArc($tx, $ty + $th - $d, $d, $d, 90, 90); $path.CloseFigure()
-# Filling the shape with the picture (rather than clipping) gives a smooth, anti-aliased edge.
-$brush = New-Object System.Drawing.TextureBrush($src)
-$g.FillPath($brush, $path)
-$brush.Dispose(); $g.Dispose(); $icon.Save((Join-Path $Dir 'icon-1024.png'), [System.Drawing.Imaging.ImageFormat]::Png)
-
-# --- installer side picture (164 x 314) and header (150 x 57), both 24-bit BMP ---------------
 function Save-Bmp($bmp, $name) {
   $flat = New-Object System.Drawing.Bitmap($bmp.Width, $bmp.Height, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
   $fg = [System.Drawing.Graphics]::FromImage($flat); $fg.DrawImage($bmp, 0, 0, $bmp.Width, $bmp.Height); $fg.Dispose()
-  $flat.Save((Join-Path $Dir $name), [System.Drawing.Imaging.ImageFormat]::Bmp); $flat.Dispose()
+  $flat.Save((Join-Path $here $name), [System.Drawing.Imaging.ImageFormat]::Bmp); $flat.Dispose()
 }
-$ink = [System.Drawing.Color]::FromArgb(255, 3, 4, 12)
+$top = [System.Drawing.Color]::FromArgb(255, 9, 22, 52)
+$bottom = [System.Drawing.Color]::FromArgb(255, 4, 6, 14)
 
+# installer side picture, 164 x 314
 $pair = New-Canvas 164 314; $side = $pair[0]; $g = $pair[1]
-$g.Clear($ink)
-$g.DrawImage($src, (New-Object System.Drawing.Rectangle(-38, 30, 240, 240)), (New-Object System.Drawing.Rectangle(207, 207, 840, 840)), 'Pixel')
-$g.Dispose(); Save-Bmp $side 'side.bmp'
+$r = New-Object System.Drawing.Rectangle(0, 0, 164, 314)
+$b = New-Object System.Drawing.Drawing2D.LinearGradientBrush($r, $top, $bottom, 90.0)
+$g.FillRectangle($b, $r); $g.DrawImage($logo, 30, 70, 104, 104); $g.Dispose(); Save-Bmp $side 'side.bmp'
 
+# installer header, 150 x 57
 $pair = New-Canvas 150 57; $head = $pair[0]; $g = $pair[1]
-$g.Clear($ink)
-$g.DrawImage($src, (New-Object System.Drawing.Rectangle(93, 0, 57, 57)), (New-Object System.Drawing.Rectangle(327, 322, 600, 600)), 'Pixel')
-$g.Dispose(); Save-Bmp $head 'header.bmp'
-"made: " + ((Get-ChildItem $Dir -File | ForEach-Object { $_.Name + ' ' + $_.Length }) -join ', ')
+$r = New-Object System.Drawing.Rectangle(0, 0, 150, 57)
+$b = New-Object System.Drawing.Drawing2D.LinearGradientBrush($r, $top, $bottom, 90.0)
+$g.FillRectangle($b, $r); $g.DrawImage($logo, 100, 8, 41, 41); $g.Dispose(); Save-Bmp $head 'header.bmp'
+
+# Android launcher foreground: the mark alone on a 108 dp canvas, at each screen density
+if ($Mark -ne '') {
+  $markImage = [System.Drawing.Bitmap]::FromFile($Mark)
+  $res = Join-Path $root 'android\app\src\main\res'
+  $sizes = @{ 'mipmap-mdpi' = 108; 'mipmap-hdpi' = 162; 'mipmap-xhdpi' = 216; 'mipmap-xxhdpi' = 324; 'mipmap-xxxhdpi' = 432 }
+  foreach ($dir in $sizes.Keys) {
+    $n = $sizes[$dir]
+    $pair = New-Canvas $n $n; $fg = $pair[0]; $g = $pair[1]
+    $g.DrawImage($markImage, 0, 0, $n, $n); $g.Dispose()
+    $fg.Save((Join-Path $res "$dir\ic_launcher_foreground.png"), [System.Drawing.Imaging.ImageFormat]::Png); $fg.Dispose()
+  }
+}
+'made the installer pictures' + $(if ($Mark -ne '') { ' and the Android launcher layers' } else { '' })
