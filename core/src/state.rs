@@ -1,6 +1,7 @@
 //! Receiver state: batches, parts, extraction orchestration and the event feed.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,7 +11,7 @@ use serde_json::{json, Value};
 
 use crate::archive_parts::basename;
 use crate::extractor::{ArchiveExtractor, ExtractionOutcome};
-use crate::pairing::generate_token;
+use crate::pairing::{free_space_bytes, generate_token};
 
 pub type EventSink = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
@@ -71,6 +72,12 @@ pub struct Batch {
     pub device_id: Option<String>,
     #[serde(default)]
     pub device_name: Option<String>,
+    /// The last extraction ran in low space mode (the parts were given back as it went).
+    #[serde(default)]
+    pub low_space: bool,
+    /// Files the last extraction wrote and checked against the archive's checksums.
+    #[serde(default)]
+    pub files_checked: u64,
 }
 
 /// A phone this PC knows. `key` is that phone's own secret; removing the phone kills only its key.
@@ -137,6 +144,8 @@ impl Batch {
             "received_bytes": ordered.iter().map(|p| p.received_bytes).sum::<u64>(),
             "can_delete_mobile_source": self.can_delete_mobile_source(),
             "created_at": self.created_at,
+            "low_space": self.low_space,
+            "files_checked": self.files_checked,
             "device_id": self.device_id,
             "device_name": self.device_name,
             "parts": ordered,
@@ -157,6 +166,8 @@ pub struct ReceiverState {
     pub batches: Mutex<IndexMap<String, Batch>>,
     pub last_speed_mb_s: Mutex<Option<f64>>,
     pub devices: Mutex<IndexMap<String, Device>>,
+    /// Low space mode for every extraction (it also switches itself on when a game would not fit).
+    pub low_space: AtomicBool,
     /// Where batches and phones are remembered between launches (None = memory only).
     persist_path: Option<PathBuf>,
     events: EventSink,
@@ -199,6 +210,7 @@ impl ReceiverState {
             batches: Mutex::new(batches),
             last_speed_mb_s: Mutex::new(None),
             devices: Mutex::new(saved.devices.into_iter().map(|d| (d.id.clone(), d)).collect()),
+            low_space: AtomicBool::new(false),
             persist_path,
             events: events.unwrap_or_else(|| Arc::new(|_, _| {})),
         })
@@ -206,7 +218,7 @@ impl ReceiverState {
 
     pub fn emit(&self, kind: &str, payload: Value) {
         // Every state change announces itself, so this is the one place that saves.
-        if !matches!(kind, "extraction_log" | "part_progress" | "client_connected" | "speedtest_completed") {
+        if !matches!(kind, "extraction_log" | "part_progress" | "client_connected" | "speedtest_completed" | "space_short") {
             self.save();
         }
         (self.events)(kind, payload);
@@ -485,7 +497,7 @@ impl ReceiverState {
     /// Run extraction synchronously (call from a worker thread).
     pub fn run_extraction(&self, batch_id: &str, password_override: Option<String>) -> ExtractionOutcome {
         let extract_root = self.extract_root();
-        let (pwd, names, staging, extract_dir, group) = {
+        let (pwd, names, staging, extract_dir, group, packed) = {
             let mut b = self.batches.lock().unwrap();
             let Some(batch) = b.get_mut(batch_id) else {
                 return ExtractionOutcome {
@@ -495,6 +507,8 @@ impl ReceiverState {
                     corrupt_parts: vec![],
                     missing_part_numbers: vec![],
                     error_detail: format!("Unknown batch '{batch_id}'."),
+                    freed_parts: vec![],
+                    files_checked: 0,
                     raw_output: String::new(),
                 };
             };
@@ -513,13 +527,40 @@ impl ReceiverState {
                 batch.staging_dir.clone(),
                 batch.extract_dir.clone(),
                 batch.group_name.clone(),
+                batch.parts.values().map(|p| p.size_bytes).sum::<u64>(),
             )
         };
-        self.emit("extraction_started", json!({ "batch_id": batch_id, "group_name": group }));
+        // Low space mode: always when switched on; by itself when the unpacked game would not
+        // fit next to its archive (only helps when both live on the same drive).
+        let same_drive = staging.components().next() == extract_dir.components().next();
+        let free = free_space_bytes(&staging);
+        let tight = same_drive && free > 0 && free < packed + packed / 10;
+        let free_early = self.low_space.load(Ordering::Relaxed) || tight;
+        self.emit("extraction_started", json!({ "batch_id": batch_id, "group_name": group, "low_space": free_early }));
 
         let bid = batch_id.to_string();
         let log = |line: &str| self.emit("extraction_log", json!({ "batch_id": bid, "line": line }));
-        let outcome = self.extractor.extract_batch(&staging, &extract_dir, &names, pwd.as_deref(), &log);
+        if tight && !self.low_space.load(Ordering::Relaxed) {
+            log("Not enough room to keep the archive next to the game, so low space mode is on for this one.");
+        }
+        let mut outcome = self.extractor.extract_batch(&staging, &extract_dir, &names, pwd.as_deref(), free_early, &log);
+        if !outcome.success && !outcome.freed_parts.is_empty() {
+            // Parts that already gave their space back cannot be read again: the phone has to
+            // send them once more, whatever went wrong.
+            for name in &outcome.freed_parts {
+                if !outcome.corrupt_parts.contains(name) {
+                    outcome.corrupt_parts.push(name.clone());
+                }
+            }
+            outcome.status = "CORRUPT_PARTS".into();
+            outcome.error_detail = format!(
+                "{} Low space mode had already freed {} part(s), so they have to be sent again.",
+                outcome.error_detail,
+                outcome.freed_parts.len()
+            )
+            .trim()
+            .to_string();
+        }
 
         let payload = {
             let mut b = self.batches.lock().unwrap();
@@ -528,7 +569,9 @@ impl ReceiverState {
                 batch.status = "EXTRACTED".into();
                 batch.corrupt_parts.clear();
                 batch.error_detail.clear();
-                if batch.delete_parts_on_pc_after_extract {
+                batch.low_space = free_early;
+                batch.files_checked = outcome.files_checked;
+                if batch.delete_parts_on_pc_after_extract || free_early {
                     for n in &names {
                         let _ = std::fs::remove_file(staging.join(n));
                     }
@@ -541,6 +584,13 @@ impl ReceiverState {
                     if let Some(p) = batch.parts.get_mut(bad) {
                         p.status = "CORRUPT".into();
                         p.error_detail = outcome.error_detail.clone();
+                    }
+                }
+                for gone in &outcome.freed_parts {
+                    let _ = std::fs::remove_file(staging.join(gone));
+                    if let Some(p) = batch.parts.get_mut(gone) {
+                        p.received_bytes = 0;
+                        p.actual_sha256 = None;
                     }
                 }
             }

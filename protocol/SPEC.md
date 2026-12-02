@@ -77,6 +77,34 @@ Request JSON:
 }
 ```
 
+**`507 Insufficient Storage`** when the parts do not fit on the PC right now (free space minus
+whatever is still arriving for other games, with 256 MB to spare). Nothing is created; the phone
+keeps the game and asks again later (the Android app retries every minute).
+
+```json
+{ "error": "not_enough_space", "group_name": "eldenring", "needed_bytes": 95563022336, "free_space_bytes": 11811160064 }
+```
+
+Batch JSON also carries `low_space` (the last extraction freed the parts as it went) and
+`files_checked` (files written whose checksum matched the archive's).
+
+#### Low space mode (PC side, no protocol change)
+
+Normally a game needs its archive plus its unpacked files on disk at once, about twice its size.
+In low space mode the PC gives the archive's space back while unpacking, so it needs about the
+game's size plus a little:
+
+- **`.zip`, `partNN.zip` sets, `.zip.001` pieces**: read by the built-in reader, which punches
+  the bytes it has finished with out of the file (NTFS sparse ranges). Works for one huge zip.
+- **`.rar` volumes with UnRAR**: each volume is deleted when UnRAR opens the next one.
+- **Anything else** (`.7z`, `.z01` sets, a single huge `.rar`): unpacked the normal way.
+
+It is on for every game when switched on in Settings, and switches itself on for any game whose
+archive would not fit next to its unpacked files on the same drive. A wrong zip password is
+caught before anything is freed. If unpacking fails after space was freed, those parts are marked
+`CORRUPT`, the batch becomes `CORRUPT_PARTS`, and the phone sends them again (it only deletes its
+copies after `EXTRACTED`).
+
 ### 4. `HEAD /api/v1/batches/{batch_id}/parts/{part_name}`
 Queries current byte offset on PC for fast resume if a cable or Wi-Fi connection dropped mid-part.
 Response Headers:

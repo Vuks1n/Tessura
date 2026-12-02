@@ -69,6 +69,16 @@ fn plan(ctx: &Ctx, kind: &str, p: &Value) -> Option<Planned> {
                     json!({ "tone": "warn", "title": format!("<strong>{g}</strong> needs its password"), "actions": [open_action("Type password", true)] }),
                     None,
                 ),
+                // Low space mode failed partway: the parts it had freed must come again.
+                "CORRUPT_PARTS" if p["error_detail"].as_str().is_some_and(|d| d.contains("Low space mode")) => (
+                    |f| f.failed,
+                    json!({
+                        "tone": "bad", "title": format!("<strong>{g}</strong> has to be sent again"),
+                        "sub": "Unpacking failed after its parts were already freed.", "tiles": tiles(p),
+                        "actions": [{ "label": "Get it again", "cmd": "resend_corrupt", "args": { "batchId": p["batch_id"] }, "solid": true }, open_action("Open Tessura", false)],
+                    }),
+                    None,
+                ),
                 "CORRUPT_PARTS" => {
                     let bad: Vec<&str> = p["corrupt_parts"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
                     let title = match bad.as_slice() {
@@ -118,6 +128,18 @@ fn plan(ctx: &Ctx, kind: &str, p: &Value) -> Option<Planned> {
             }),
             Some((format!("drop:{}", p["batch_id"]), minute)),
         ),
+        "space_short" => {
+            let gb = |v: &Value| format!("{:.1} GB", v.as_u64().unwrap_or(0) as f64 / 1_073_741_824.0);
+            (
+                |f| f.failed,
+                json!({
+                    "tone": "warn", "title": format!("Not enough space for <strong>{}</strong>", game(p)),
+                    "sub": format!("It needs {}, this PC has {} free. The phone keeps it and tries again.", gb(&p["needed_bytes"]), gb(&p["free_space_bytes"])),
+                    "actions": [open_action("Open Tessura", false)],
+                }),
+                Some((format!("space:{}", p["group_name"]), Duration::from_secs(1800))),
+            )
+        }
         "batch_cancelled" => (
             |f| f.stopped,
             json!({

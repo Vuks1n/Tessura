@@ -372,6 +372,10 @@ function wireNotifySettings() {
     el('span', {}, label, el('small', {}, hint)),
     el('button', { class: 'tg', role: 'switch', 'aria-label': label, 'data-k': k, onclick: () => flip(k) }))));
   $('#notify-on').addEventListener('click', () => flip('on'));
+  $('#low-space').addEventListener('click', async () => {
+    await call('set_low_space', { value: !S.snap?.low_space });
+    scheduleRefresh(0);
+  });
   $('#notify-test').addEventListener('click', () => call('test_toast'));
 }
 
@@ -516,11 +520,13 @@ function renderHead() {
       case 'EXTRACTED':
         h.innerHTML = '<strong>Extracted</strong> and ready to play';
         stats.push(`${fmtBytes(b.total_bytes)} in ${esc(b.extract_dir)}`);
+        if (b.files_checked) stats.push(`${b.files_checked.toLocaleString('en')} file${b.files_checked === 1 ? '' : 's'} checked`);
+        if (b.low_space) stats.push('Parts were freed while it unpacked');
         if (b.transfer_action === 'CUT') stats.push('The phone can delete its copies now');
-        actions.push(
-          button('Open folder', () => call('reveal', { path: b.extract_dir }), { kind: 'solid', ico: 'folder' }),
-          button('Delete the parts', () => removeParts(b.parts.map((p) => ({ batch_id: b.batch_id, part_name: p.part_name })), true), { ico: 'trash' }),
-          showParts);
+        actions.push(button('Open folder', () => call('reveal', { path: b.extract_dir }), { kind: 'solid', ico: 'folder' }));
+        // low space mode already removed the parts
+        if (!b.low_space) actions.push(button('Delete the parts', () => removeParts(b.parts.map((p) => ({ batch_id: b.batch_id, part_name: p.part_name })), true), { ico: 'trash' }));
+        actions.push(showParts);
         break;
       case 'COMPLETED':
         h.innerHTML = '<strong>All parts</strong> arrived and check out';
@@ -530,8 +536,14 @@ function renderHead() {
       case 'CORRUPT_PARTS': {
         const idx = b.corrupt_parts.map((n) => b.parts.find((p) => p.part_name === n)?.part_index).filter(Boolean);
         const one = idx.length === 1;
-        h.innerHTML = one ? `<strong>Part ${pad2(idx[0])}</strong> failed its checksum` : `<strong>${plural(idx.length || 1, 'part')}</strong> failed their checksum`;
-        stats.push(`The other ${plural(others, 'part')} ${others === 1 ? 'is' : 'are'} fine`);
+        if (b.error_detail?.includes('Low space mode')) {
+          // unpacking failed after low space mode had freed parts: those must come again
+          h.innerHTML = '<strong>Unpacking failed</strong> partway through';
+          stats.push(`${plural(idx.length || 1, 'part')} had already been freed and ${idx.length === 1 ? 'has' : 'have'} to be sent again`);
+        } else {
+          h.innerHTML = one ? `<strong>Part ${pad2(idx[0])}</strong> failed its checksum` : `<strong>${plural(idx.length || 1, 'part')}</strong> failed their checksum`;
+          stats.push(`The other ${plural(others, 'part')} ${others === 1 ? 'is' : 'are'} fine`);
+        }
         if (b.transfer_action === 'CUT') stats.push('The phone keeps its copies until this is fixed');
         actions.push(button(one ? `Get part ${pad2(idx[0])} again` : 'Get them again', () => resend(b), { kind: 'solid', ico: 'redo' }), showParts);
         break;
@@ -655,6 +667,9 @@ async function forgetPhone(d) {
 }
 
 function renderSettings() {
+  $('#low-space').setAttribute('aria-checked', String(Boolean(S.snap.low_space)));
+  $('#low-space-note').textContent = `${fmtBytes(S.snap.free_space_bytes ?? 0)} free right now. `
+    + (S.snap.low_space ? 'On for every game.' : 'Off, but it turns itself on for any game that would not fit otherwise.');
   $('#set-extract').textContent = S.snap.extract_dir;
   $('#set-staging').textContent = S.snap.staging_dir;
   const t = S.snap.tools;
@@ -844,6 +859,7 @@ function wire() {
     switch (type) {
       case 'client_connected': S.phoneSeenAt = Date.now(); scheduleRefresh(); break;
       case 'batch_cancelled': toast(`${payload.group_name} was cancelled on the phone.`); scheduleRefresh(0); break;
+      case 'space_short': toast(`Not enough space for ${payload.group_name}: it needs ${fmtBytes(payload.needed_bytes)}, ${fmtBytes(payload.free_space_bytes)} free.`); break;
       case 'toast_ping':
       case 'tray_shown':
       case 'tray_hidden':

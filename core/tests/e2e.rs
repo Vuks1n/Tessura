@@ -334,3 +334,91 @@ async fn transfers_and_phones_survive_a_restart() {
     assert_eq!(again.devices_json()[0]["name"], "Pixel 8");
     assert!(again.device_by_key("nope").is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn low_space_mode_removes_the_parts_and_reports_what_it_checked() {
+    let h = Harness::new().await;
+    h.state.low_space.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (p1, p2) = (make_zip("a.txt", &b"alpha ".repeat(500)), make_zip("b.txt", &b"beta ".repeat(500)));
+    let st = h
+        .create(json!({
+            "batch_id": "low-1", "group_name": "hades", "auto_extract": true,
+            "parts": [
+                { "part_name": "hadespart1.zip", "part_index": 1, "size_bytes": p1.len(), "sha256": sha(&p1) },
+                { "part_name": "hadespart2.zip", "part_index": 2, "size_bytes": p2.len(), "sha256": sha(&p2) },
+            ]
+        }))
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    for (name, data) in [("hadespart1.zip", &p1), ("hadespart2.zip", &p2)] {
+        let (s, _) = h.put(&format!("/api/v1/batches/low-1/parts/{name}"), data, &[("X-Offset", "0".into())]).await;
+        assert_eq!(s, StatusCode::OK);
+    }
+    let b = h.await_batch("low-1").await;
+    assert_eq!(b["status"], "EXTRACTED", "{b}");
+    assert_eq!(b["low_space"], true);
+    assert_eq!(b["files_checked"], 2);
+    assert_eq!(b["can_delete_mobile_source"], true);
+    assert_eq!(std::fs::read(h.extracted.join("hades/a.txt")).unwrap(), b"alpha ".repeat(500));
+    assert!(!h.staging.join("hades/hadespart1.zip").exists(), "parts are gone once the game is out");
+    assert!(!h.staging.join("hades/hadespart2.zip").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn low_space_failure_asks_the_phone_to_send_the_freed_part_again() {
+    let h = Harness::new().await;
+    h.state.low_space.store(true, std::sync::atomic::Ordering::Relaxed);
+    // Two files: the first unpacks fine and its space is given back, then the second turns
+    // out to be damaged. By then the zip has a hole in it.
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for name in ["intro.txt", "world.txt"] {
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(&b"Subnautica world data. ".repeat(9000)).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    let mut bad = buf.into_inner();
+    let second = bad.windows(4).rposition(|w| w == b"PK").unwrap();
+    let damaged = corrupt_zip_data(&bad[second..]);
+    bad.truncate(second);
+    bad.extend(damaged);
+    let manifest = |bytes: &[u8]| {
+        json!({
+            "batch_id": "low-2", "group_name": "subnautica", "auto_extract": true,
+            "parts": [{ "part_name": "subnautica.zip", "part_index": 1, "size_bytes": bytes.len(), "sha256": sha(bytes) }]
+        })
+    };
+    assert_eq!(h.create(manifest(&bad)).await, StatusCode::CREATED);
+    let path = "/api/v1/batches/low-2/parts/subnautica.zip";
+    assert_eq!(h.put(path, &bad, &[("X-Offset", "0".into())]).await.0, StatusCode::OK);
+
+    let b = h.await_batch("low-2").await;
+    assert_eq!(b["status"], "CORRUPT_PARTS", "{b}");
+    assert_eq!(b["corrupt_parts"], json!(["subnautica.zip"]));
+    assert_eq!(b["can_delete_mobile_source"], false, "the phone must keep its copy");
+    assert!(!h.staging.join("subnautica/subnautica.zip").exists(), "a half-freed zip is useless, so it is removed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_game_that_does_not_fit_is_refused_until_there_is_room() {
+    let h = Harness::new().await;
+    let st = h
+        .req(
+            Method::POST,
+            "/api/v1/batches",
+            Some(json!({
+                "batch_id": "huge-1", "group_name": "sekiro",
+                "parts": [{ "part_name": "sekiro.zip", "part_index": 1, "size_bytes": 1u64 << 55, "sha256": "00" }]
+            }).to_string().into_bytes()),
+            &[],
+        )
+        .await;
+    assert_eq!(st.0, StatusCode::INSUFFICIENT_STORAGE);
+    let body: Value = serde_json::from_slice(&st.2).unwrap();
+    assert_eq!(body["error"], "not_enough_space");
+    assert!(body["free_space_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(h.req(Method::GET, "/api/v1/batches/huge-1", None, &[]).await.0, StatusCode::NOT_FOUND);
+}

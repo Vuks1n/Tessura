@@ -114,10 +114,12 @@ function mockBatches(kind) {
     total_bytes: b.parts.reduce((s, p) => s + p.size_bytes, 0),
     received_bytes: b.parts.reduce((s, p) => s + p.received_bytes, 0),
     device_id: b.transport === 'USB' ? 'dev-pixel' : 'dev-galaxy', device_name: b.transport === 'USB' ? 'Pixel 8' : 'Galaxy S24',
+    files_checked: b.status === 'EXTRACTED' ? 1204 : 0, low_space: b.status === 'EXTRACTED',
     has_password: false, staging_dir: 'C:\\Users\\you\\Downloads\\Tessura\\Staging\\' + b.group_name,
   }));
 }
 
+let mockLowSpace = false;
 function mock(cmd) {
   const kind = new URLSearchParams(location.search).get('state') || 'corrupt';
   const wait = (v, ms = 500) => new Promise((r) => setTimeout(() => r(v), ms));
@@ -141,6 +143,7 @@ function mock(cmd) {
           { id: 'dev-galaxy', name: 'Galaxy S24', paired: true, last_seen: Date.now() - 3 * 3600e3, transport: 'LAN' },
         ],
         notify: { on: true, extracted: true, failed: true, password: true, stopped: true, part: false, phone: false, away: true },
+        low_space: mockLowSpace, free_space_bytes: 11.4 * 1024 ** 3,
         staging_dir: 'C:\\Users\\you\\Downloads\\Tessura\\Staging',
         extract_dir: 'C:\\Users\\you\\Downloads\\Tessura\\Extracted',
         tools: { seven_zip: 'C:\\Program Files\\7-Zip\\7z.exe', unrar: null, adb: 'C:\\Tessura\\tools\\adb.exe', dir: 'C:\\Tessura\\tools' },
@@ -162,6 +165,7 @@ function mock(cmd) {
           actions: [{ label: 'Get it again', cmd: 'x', solid: true }, { label: 'Open Tessura', cmd: 'x' }] },
         { tone: 'warn', title: 'Connection dropped on <strong>roblox.zip.002</strong>', sub: 'The phone can resume where it left off' },
       ], 100);
+    case 'set_low_space': mockLowSpace = !mockLowSpace; return wait(true, 50);
     case 'extract': return wait('b-elden');
     case 'resend_corrupt': return wait(['eldenringpart05.rar']);
     case 'new_pair_key': return wait({ host: '192.168.1.42', port: 54820, pc_name: 'DESKTOP-TESSURA', token: 'f00dfeed0e7b4d319c28e501f6301234' });

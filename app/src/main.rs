@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager, State};
 use tessura_core::extractor::discover_extractors;
-use tessura_core::pairing::{generate_token, PairingInfo};
+use tessura_core::pairing::{free_space_bytes, generate_token, PairingInfo};
 use tessura_core::server::ReceiverServer;
 use tessura_core::state::{EventSink, ReceiverState};
 use tessura_core::usb::{round2, SpeedResult, UsbBridge, UsbStatus};
@@ -49,6 +49,8 @@ struct Settings {
     extract_dir: Option<PathBuf>,
     #[serde(default)]
     notify: Prefs,
+    #[serde(default)]
+    low_space: bool,
 }
 
 pub struct Ctx {
@@ -68,6 +70,7 @@ impl Ctx {
             token: Some(self.pairing.read().unwrap().token.clone()),
             extract_dir: Some(self.state.extract_root()),
             notify: self.prefs.read().unwrap().clone(),
+            low_space: self.state.low_space.load(Ordering::Relaxed),
         };
         if let Some(dir) = self.settings_path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -88,6 +91,8 @@ fn snapshot(ctx: State<Ctx>) -> Value {
         "batches": ctx.state.snapshot(),
         "devices": ctx.state.devices_json(),
         "notify": *ctx.prefs.read().unwrap(),
+        "low_space": ctx.state.low_space.load(Ordering::Relaxed),
+        "free_space_bytes": free_space_bytes(&ctx.state.staging_root()),
         "staging_dir": ctx.state.staging_root(),
         "extract_dir": ctx.state.extract_root(),
         "tools": {
@@ -220,6 +225,12 @@ fn set_pref(ctx: State<Ctx>, key: String, value: bool) {
             _ => return,
         }
     }
+    ctx.save_settings();
+}
+
+#[tauri::command]
+fn set_low_space(ctx: State<Ctx>, value: bool) {
+    ctx.state.low_space.store(value, Ordering::Relaxed);
     ctx.save_settings();
 }
 
@@ -454,6 +465,7 @@ fn main() {
                 Some(sink),
                 Some(config_dir.join("state.json")), // transfers and paired phones survive a restart
             );
+            state.low_space.store(settings.low_space, Ordering::Relaxed);
             let server = tauri::async_runtime::block_on(ReceiverServer::start_with_fallback(
                 state.clone(),
                 "0.0.0.0",
@@ -490,6 +502,7 @@ fn main() {
             new_pair_key,
             forget_device,
             set_pref,
+            set_low_space,
             test_toast,
             reveal,
             quit_app,

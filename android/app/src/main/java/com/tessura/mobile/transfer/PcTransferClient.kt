@@ -76,6 +76,9 @@ data class BatchSyncOutcome(
     val verifiedParts: Set<String> = emptySet()
 )
 
+/** The PC is reachable but has no room for this game right now. Worth asking again later. */
+class PcFullException(message: String) : IOException(message)
+
 sealed interface SendEvent {
     data class Progress(val part: String, val sent: Long, val total: Long) : SendEvent
     data class Verified(val part: String) : SendEvent
@@ -309,7 +312,22 @@ class PcTransferClient(private val deviceId: String = "", deviceName: String = "
             .put("parts", partsJson)
         exec(
             request(config, "/api/v1/batches").post(body.toString().toRequestBody("application/json".toMediaType())).build()
-        ).use { resp -> if (!resp.isSuccessful) throw IOException("The PC refused the transfer (HTTP ${resp.code})") }
+        ).use { resp ->
+            if (resp.code == 507) {
+                // The PC has no room for this game yet (another one may still be unpacking).
+                val info = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                val gb = { bytes: Long -> String.format(java.util.Locale.US, "%.1f GB", bytes / 1_073_741_824.0) }
+                throw PcFullException(
+                    if (info != null) {
+                        "The PC is out of room: this needs ${gb(info.optLong("needed_bytes"))}, " +
+                            "it has ${gb(info.optLong("free_space_bytes"))} free. Trying again by itself."
+                    } else {
+                        "The PC is out of room. Trying again by itself."
+                    }
+                )
+            }
+            if (!resp.isSuccessful) throw IOException("The PC refused the transfer (HTTP ${resp.code})")
+        }
     }
 
     private fun uploadPart(

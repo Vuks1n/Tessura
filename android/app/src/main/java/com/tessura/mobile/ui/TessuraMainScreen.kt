@@ -338,7 +338,12 @@ private fun headFor(
             "**Ready** to send", listOf("$n ${if (n == 1) "part" else "parts"}", fmtBytes(g.totalBytes)),
             listOf(Act("Send to $pc", Btn.SOLID) { vm.send(g.key) }, Act("Other PC", Btn.OUTLINE, pickPc), cancelAct)
         )
-        Stage.QUEUED -> Head("**Waiting** its turn", listOf("Another game is sending first"), listOf(cancelAct))
+        Stage.QUEUED -> Head(
+            "**Waiting** its turn",
+            // also where "the PC is out of room" shows while the phone waits for space
+            listOf(s?.detail?.takeIf { it.isNotBlank() } ?: "Another game is sending first"),
+            listOf(cancelAct)
+        )
         Stage.SENDING -> {
             val cur = g.parts.firstOrNull { it.name == s?.current }?.number ?: ((s?.verified?.size ?: 0) + 1).coerceAtMost(n)
             val remaining = g.parts.filter { it.name !in (s?.verified ?: emptySet()) }.sumOf { it.total } - (s?.currentSent ?: 0L)

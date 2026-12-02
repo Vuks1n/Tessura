@@ -19,6 +19,7 @@ import com.tessura.mobile.engine.TransferAction
 import com.tessura.mobile.engine.TransportMode
 import com.tessura.mobile.service.OvernightKeepAliveService
 import com.tessura.mobile.transfer.BatchSyncOutcome
+import com.tessura.mobile.transfer.PcFullException
 import com.tessura.mobile.transfer.PcPairingConfig
 import com.tessura.mobile.transfer.PcTransferClient
 import com.tessura.mobile.transfer.SendEvent
@@ -389,6 +390,11 @@ class TessuraViewModel(app: Application) : AndroidViewModel(app) {
                     return
                 }
                 delay(RESEND_MS)
+            } catch (e: PcFullException) {
+                // The PC is fine, just full. Keep the game here and ask again in a minute.
+                currentCoroutineContext().ensureActive()
+                updateSend(key) { it.copy(stage = Stage.QUEUED, speedBps = 0, retryAt = 0, detail = e.message.orEmpty()) }
+                delay(SPACE_RETRY_MS)
             } catch (e: IOException) {
                 currentCoroutineContext().ensureActive() // pause and cancel also surface as IOException
                 updateSend(key) { it.copy(stage = Stage.LOST, speedBps = 0, retryAt = System.currentTimeMillis() + RETRY_MS, detail = e.message.orEmpty()) }
@@ -583,6 +589,7 @@ class TessuraViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val RETRY_MS = 5000L
+        const val SPACE_RETRY_MS = 60_000L
         const val RESEND_MS = 3000L
     }
 }

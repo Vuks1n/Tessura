@@ -4,13 +4,18 @@
 //! 1. UnRAR (for `.rar`; its "Extracting from <volume>" lines pinpoint the broken volume)
 //! 2. 7-Zip CLI (rar, 7z, zip, .001, .z01)
 //! 3. Built-in zip reader (single `.zip`, standalone `partNN.zip` sets, concatenated `.zip.001`)
+//!
+//! Low space mode (`free_early`) gives the archive's disk space back while it is still being
+//! unpacked, so a game needs about its own size instead of twice that: RAR volumes are deleted
+//! the moment UnRAR moves past them, and zips are read by the built-in reader, which punches the
+//! bytes it has already used out of the file. The price: a failure halfway means a resend.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -28,6 +33,10 @@ pub struct ExtractionOutcome {
     pub corrupt_parts: Vec<String>,
     pub missing_part_numbers: Vec<u32>,
     pub error_detail: String,
+    /// Low space mode: parts whose disk space is already gone. They cannot be read again.
+    pub freed_parts: Vec<String>,
+    /// Files written to disk whose checksum matched the archive's.
+    pub files_checked: u64,
     #[serde(skip)]
     pub raw_output: String,
 }
@@ -44,6 +53,8 @@ impl ExtractionOutcome {
             corrupt_parts: Vec::new(),
             missing_part_numbers: Vec::new(),
             error_detail: detail.into(),
+            freed_parts: Vec::new(),
+            files_checked: 0,
             raw_output: String::new(),
         }
     }
@@ -261,6 +272,7 @@ impl ArchiveExtractor {
         output_dir: &Path,
         part_filenames: &[String],
         password: Option<&str>,
+        free_early: bool,
         on_log: LogFn,
     ) -> ExtractionOutcome {
         self.cancel.store(false, Ordering::SeqCst);
@@ -304,8 +316,40 @@ impl ArchiveExtractor {
                 let mut out = output_dir.as_os_str().to_owned();
                 out.push(std::path::MAIN_SEPARATOR_STR);
                 let args = vec!["x".into(), "-o+".into(), "-y".into(), pw.into(), first_vol.into_os_string(), out];
-                return self.run_cli(unrar, args, output_dir, part_filenames, password.is_some(), on_log);
+                // UnRAR reads volumes strictly in order and announces each one it opens, so
+                // everything before the volume it just opened can go.
+                let order = groups[0].ordered_filenames();
+                let freed: Mutex<Vec<String>> = Mutex::new(Vec::new());
+                let watch = |line: &str| {
+                    on_log(line);
+                    let lower = line.trim().to_lowercase();
+                    if !free_early || !lower.starts_with("extracting from ") {
+                        return;
+                    }
+                    let Some(now) = order.iter().position(|n| lower.ends_with(&n.to_lowercase())) else { return };
+                    let mut freed = freed.lock().unwrap();
+                    for name in &order[..now] {
+                        if !freed.contains(name) && fs::remove_file(staging_dir.join(name)).is_ok() {
+                            on_log(&format!("Freed {name}"));
+                            freed.push(name.clone());
+                        }
+                    }
+                };
+                let mut o = self.run_cli(unrar, args, output_dir, part_filenames, password.is_some(), &watch);
+                o.files_checked = o.raw_output.lines().filter(|l| is_unrar_ok_line(l)).count() as u64;
+                o.freed_parts = freed.into_inner().unwrap();
+                return o;
             }
+        }
+
+        // Low space mode reads zips itself: an outside tool cannot tell us how far it has read.
+        let zip_names = groups.first().map(|g| g.ordered_filenames()).unwrap_or_else(|| part_filenames.to_vec());
+        if free_early {
+            let ours = !linked_zip && part_filenames.iter().all(|n| RE_ZIP_NAME.is_match(n));
+            if ours && (tools.seven_zip.is_none() || builtin_can_read(staging_dir, &zip_names)) {
+                return builtin_zip(staging_dir, &zip_names, output_dir, password, true, on_log, &self.cancel);
+            }
+            on_log("Low space mode does not cover this kind of archive; unpacking it the normal way.");
         }
 
         let standalone_zips = fmt == "zip" && part_filenames.len() > 1 && !linked_zip;
@@ -341,8 +385,7 @@ impl ArchiveExtractor {
         }
 
         if fmt == "zip" || fmt == "split" {
-            let names = groups.first().map(|g| g.ordered_filenames()).unwrap_or_else(|| part_filenames.to_vec());
-            return builtin_zip(staging_dir, &names, output_dir, password, on_log, &self.cancel);
+            return builtin_zip(staging_dir, &zip_names, output_dir, password, false, on_log, &self.cancel);
         }
 
         ExtractionOutcome::fail(
@@ -452,30 +495,205 @@ fn is_password_zip_error(e: &zip::result::ZipError) -> bool {
         || e.to_string().to_lowercase().contains("password")
 }
 
-/// Extract every entry of an open archive. Returns per-entry failures as (entry, start, end, message).
+static RE_ZIP_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.zip(\.\d{2,5})?$").unwrap());
+static RE_ZIP_VOLUME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.zip\.\d{2,5}$").unwrap());
+
+/// UnRAR prints "Extracting  path  OK" (or "...  path  OK" for a file that crossed volumes)
+/// once a file is written and its checksum matched.
+fn is_unrar_ok_line(line: &str) -> bool {
+    let l = line.trim();
+    (l.starts_with("Extracting  ") || l.starts_with("...")) && l.ends_with("OK")
+}
+
+/// `.zip.001` pieces are one archive cut up; anything else is a set of whole zips.
+fn zip_sets(ordered_names: &[String]) -> Vec<Vec<String>> {
+    if ordered_names.len() > 1 && ordered_names.iter().all(|n| RE_ZIP_VOLUME.is_match(n)) {
+        vec![ordered_names.to_vec()]
+    } else {
+        ordered_names.iter().map(|n| vec![n.clone()]).collect()
+    }
+}
+
+/// True when the built-in reader can unpack every entry (it knows Stored, Deflate, Deflate64,
+/// ZipCrypto and AES). Asked before low space mode picks it over 7-Zip.
+fn builtin_can_read(staging_dir: &Path, ordered_names: &[String]) -> bool {
+    zip_sets(ordered_names).iter().all(|set| {
+        let paths: Vec<PathBuf> = set.iter().map(|n| staging_dir.join(n)).collect();
+        let Ok(reader) = MultiVolumeReader::open(&paths) else { return false };
+        let Ok(mut zf) = zip::ZipArchive::new(BufReader::new(reader)) else { return false };
+        (0..zf.len()).all(|i| {
+            zf.by_index_raw(i).is_ok_and(|f| zip::SUPPORTED_COMPRESSION_METHODS.contains(&f.compression()))
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Low space mode: give disk space back behind the read position
+// ---------------------------------------------------------------------------
+
+/// Mark a file sparse so zeroed ranges stop taking up disk space (NTFS; fails on FAT/exFAT).
+#[cfg(windows)]
+fn fsctl(file: &File, code: u32, input: &[i64]) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn DeviceIoControl(
+            handle: *mut std::ffi::c_void, code: u32,
+            input: *const std::ffi::c_void, input_len: u32,
+            output: *mut std::ffi::c_void, output_len: u32,
+            returned: *mut u32, overlapped: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    let mut returned = 0u32;
+    let (ptr, len) = if input.is_empty() { (std::ptr::null(), 0) } else { (input.as_ptr().cast(), (input.len() * 8) as u32) };
+    // SAFETY: the handle is an open file, `input` outlives the call and its length is passed in bytes.
+    unsafe { DeviceIoControl(file.as_raw_handle().cast(), code, ptr, len, std::ptr::null_mut(), 0, &mut returned, std::ptr::null_mut()) != 0 }
+}
+
+#[cfg(windows)]
+fn make_sparse(file: &File) -> bool {
+    fsctl(file, 0x0009_00C4, &[]) // FSCTL_SET_SPARSE
+}
+
+/// Zero `from..to` of a sparse file; NTFS hands the whole clusters inside it back at once.
+#[cfg(windows)]
+fn punch_hole(file: &File, from: u64, to: u64) -> bool {
+    fsctl(file, 0x0009_80C8, &[from as i64, to as i64]) // FSCTL_SET_ZERO_DATA
+}
+
+#[cfg(not(windows))]
+fn make_sparse(_: &File) -> bool {
+    false
+}
+#[cfg(not(windows))]
+fn punch_hole(_: &File, _: u64, _: u64) -> bool {
+    false
+}
+
+/// Gives back the disk space of archive bytes that have been read and will not be read again.
+struct Reclaim {
+    /// (archive offset where the file starts, where it ends, name, handle to punch through)
+    vols: Vec<(u64, u64, String, File)>,
+    done: u64,
+    freed: Vec<String>,
+}
+
+impl Reclaim {
+    /// None when a file cannot give space back early (not NTFS, or not writable).
+    fn open(paths: &[PathBuf]) -> Option<Self> {
+        let mut vols = Vec::new();
+        let mut at = 0;
+        for p in paths {
+            let f = fs::OpenOptions::new().write(true).open(p).ok()?;
+            if !make_sparse(&f) {
+                return None;
+            }
+            let len = f.metadata().ok()?.len();
+            vols.push((at, at + len, basename(&p.to_string_lossy()).to_string(), f));
+            at += len;
+        }
+        Some(Self { vols, done: 0, freed: Vec::new() })
+    }
+
+    /// Everything before `pos` has been unpacked.
+    fn free_upto(&mut self, pos: u64) {
+        if pos <= self.done {
+            return;
+        }
+        for (start, end, name, file) in &self.vols {
+            let (from, to) = (self.done.max(*start), pos.min(*end));
+            // Back up to a 64 KB boundary: space only comes back in whole units, and the
+            // bytes before `from` are already used up anyway.
+            if from < to && punch_hole(file, (from - start) & !0xFFFF, to - start) && !self.freed.contains(name) {
+                self.freed.push(name.clone());
+            }
+        }
+        self.done = pos;
+    }
+}
+
+/// Reports how far into the archive the reader underneath has got.
+struct Tracked<R> {
+    inner: R,
+    pos: Arc<AtomicU64>,
+}
+
+impl<R: Read> Read for Tracked<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.pos.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
+impl<R: Seek> Seek for Tracked<R> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let at = self.inner.seek(to)?;
+        self.pos.store(at, Ordering::Relaxed);
+        Ok(at)
+    }
+}
+
+/// How often a large file being unpacked stops to free space and look for a Stop request.
+const FREE_EVERY: u64 = 32 * 1024 * 1024;
+/// The password is proven on a whole small file before anything is freed, if one this small exists.
+const PROOF_MAX: u64 = 256 * 1024 * 1024;
+
+/// Extract every entry of an open archive, checking each file against its checksum.
+/// Returns per-entry failures as (entry, start, end, message).
+#[allow(clippy::too_many_arguments)]
 fn extract_entries<R: Read + Seek>(
     zf: &mut zip::ZipArchive<R>,
     output_dir: &Path,
     password: Option<&str>,
     on_log: LogFn,
     cancel: &AtomicBool,
+    mut space: Option<(&mut Reclaim, &AtomicU64)>,
+    checked: &mut u64,
 ) -> Result<Vec<(String, u64, u64, String)>, ExtractionOutcome> {
+    let stopped = || ExtractionOutcome::fail("STOPPED", "Extraction stopped on PC.");
     let mut failures = Vec::new();
-    let encrypted = (0..zf.len()).any(|i| zf.by_index_raw(i).map(|f| f.encrypted()).unwrap_or(false));
+    // (index, header offset, packed size, unpacked size, encrypted, is a file), in archive order
+    let mut entries: Vec<(usize, u64, u64, u64, bool, bool)> = Vec::new();
+    for i in 0..zf.len() {
+        match zf.by_index_raw(i) {
+            Ok(f) => entries.push((i, f.header_start(), f.compressed_size(), f.size(), f.encrypted(), !f.is_dir())),
+            Err(e) => failures.push((format!("entry {i}"), 0, 0, e.to_string())),
+        }
+    }
+    entries.sort_by_key(|e| e.1);
+    let encrypted = entries.iter().any(|e| e.4);
     if encrypted && password.is_none() {
         return Err(ExtractionOutcome::password(false, "This zip is password-protected.", String::new()));
     }
-    for i in 0..zf.len() {
-        if cancel.load(Ordering::SeqCst) {
-            return Err(ExtractionOutcome::fail("STOPPED", "Extraction stopped on PC."));
+
+    if space.is_some() {
+        // Freeing behind the reader is only safe when entries sit one after another.
+        let overlapping = entries.windows(2).any(|w| w[0].1 + 30 + w[0].2 > w[1].1);
+        if overlapping || !failures.is_empty() {
+            on_log("This zip is laid out unusually; keeping it whole while unpacking.");
+            space = None;
         }
-        let (start, end, label) = match zf.by_index_raw(i) {
-            Ok(f) => (f.header_start(), f.header_start() + f.compressed_size().max(1) + 128, f.name().to_string()),
-            Err(e) => {
-                failures.push((format!("entry {i}"), 0, 0, e.to_string()));
-                continue;
+    }
+    if let (Some(_), true, Some(pw)) = (&space, encrypted, password) {
+        // A wrong password must be caught while the archive is still whole.
+        let proof = entries.iter().filter(|e| e.4 && e.5 && e.3 > 0 && e.3 <= PROOF_MAX).min_by_key(|e| e.3);
+        if let Some(&(i, ..)) = proof {
+            let read = zf.by_index_decrypt(i, pw.as_bytes()).map_err(|e| e.to_string()).and_then(|mut f| {
+                io::copy(&mut f, &mut io::sink()).map_err(|e| e.to_string())
+            });
+            if let Err(e) = read {
+                return Err(ExtractionOutcome::password(true, format!("The password did not open this zip ({e})."), String::new()));
             }
-        };
+        }
+    }
+
+    let mut buf = vec![0u8; 1024 * 1024];
+    for (i, start, packed, _, _, _) in entries {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(stopped());
+        }
+        let end = start + packed.max(1) + 128;
         let entry = match password {
             Some(p) if encrypted => zf.by_index_decrypt(i, p.as_bytes()),
             _ => zf.by_index(i),
@@ -483,33 +701,71 @@ fn extract_entries<R: Read + Seek>(
         let mut entry = match entry {
             Ok(e) => e,
             Err(e) if is_password_zip_error(&e) => {
-                return Err(ExtractionOutcome::password(password.is_some(), format!("{label}: {e}"), String::new()))
+                return Err(ExtractionOutcome::password(password.is_some(), e.to_string(), String::new()))
             }
             Err(e) => {
-                failures.push((label, start, end, e.to_string()));
+                failures.push((format!("entry {i}"), start, end, e.to_string()));
                 continue;
             }
         };
+        let label = entry.name().to_string();
         let Some(rel) = entry.enclosed_name() else {
             failures.push((label, start, end, "unsafe path in archive".into()));
             continue;
         };
         let target = output_dir.join(rel);
+        let data_end = entry.data_start() + packed;
         on_log(&format!("Extracting {label}"));
-        let res: io::Result<()> = (|| {
-            if entry.is_dir() {
-                return fs::create_dir_all(&target);
+        let is_dir = entry.is_dir();
+        // Ok(false) = stopped by the user partway through this file.
+        let res: io::Result<bool> = (|| {
+            if is_dir {
+                return fs::create_dir_all(&target).map(|_| true);
             }
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
             let mut out = File::create(&target)?;
-            io::copy(&mut entry, &mut out)?;
-            Ok(())
+            let mut since = 0u64;
+            loop {
+                // The reader checks the file's checksum when it reaches the end and fails if it is off.
+                let n = match entry.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                };
+                io::Write::write_all(&mut out, &buf[..n])?;
+                since += n as u64;
+                if since >= FREE_EVERY {
+                    since = 0;
+                    if cancel.load(Ordering::SeqCst) {
+                        return Ok(false);
+                    }
+                    if let Some((reclaim, pos)) = space.as_mut() {
+                        // Bytes the reader has already pulled off disk, but never past this file.
+                        reclaim.free_upto(pos.load(Ordering::Relaxed).min(data_end));
+                    }
+                }
+            }
+            Ok(true)
         })();
-        if let Err(e) = res {
-            let _ = fs::remove_file(&target);
-            failures.push((label, start, end, e.to_string()));
+        drop(entry);
+        match res {
+            Ok(true) => {
+                *checked += u64::from(!is_dir);
+                if let Some((reclaim, _)) = space.as_mut() {
+                    reclaim.free_upto(data_end);
+                }
+            }
+            Ok(false) => {
+                let _ = fs::remove_file(&target);
+                return Err(stopped());
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&target);
+                failures.push((label, start, end, e.to_string()));
+            }
         }
     }
     Ok(failures)
@@ -520,36 +776,53 @@ fn builtin_zip(
     ordered_names: &[String],
     output_dir: &Path,
     password: Option<&str>,
+    free_early: bool,
     on_log: LogFn,
     cancel: &AtomicBool,
 ) -> ExtractionOutcome {
-    let concat = ordered_names.len() > 1
-        && ordered_names.iter().all(|n| Regex::new(r"(?i)\.zip\.\d{2,5}$").unwrap().is_match(n));
-
-    if concat {
-        let paths: Vec<PathBuf> = ordered_names.iter().map(|n| staging_dir.join(n)).collect();
+    let (mut bad, mut details, mut freed, mut checked) = (Vec::new(), Vec::new(), Vec::new(), 0u64);
+    let mut stop: Option<ExtractionOutcome> = None;
+    for set in zip_sets(ordered_names) {
+        let last = set.last().cloned().unwrap_or_default();
+        on_log(&format!("Verifying and extracting {}", set[0]));
+        let paths: Vec<PathBuf> = set.iter().map(|n| staging_dir.join(n)).collect();
         let reader = match MultiVolumeReader::open(&paths) {
             Ok(r) => r,
-            Err(e) => return ExtractionOutcome::fail("ERROR", e.to_string()),
-        };
-        let spans = reader.spans.clone();
-        let last = ordered_names.last().cloned().unwrap_or_default();
-        let mut zf = match zip::ZipArchive::new(reader) {
-            Ok(z) => z,
             Err(e) => {
-                // The central directory lives at the end, i.e. in the final volume.
-                return ExtractionOutcome::corrupt(
-                    vec![last.clone()],
-                    format!("Corrupt central directory in {last}: {e}"),
-                    String::new(),
-                );
+                bad.push(last.clone());
+                details.push(format!("{last}: {e}"));
+                continue;
             }
         };
-        return match extract_entries(&mut zf, output_dir, password, on_log, cancel) {
-            Err(o) => o,
-            Ok(f) if f.is_empty() => ExtractionOutcome::ok(output_dir, String::new()),
+        let spans = reader.spans.clone();
+        let pos = Arc::new(AtomicU64::new(0));
+        let tracked = Tracked { inner: reader, pos: Arc::clone(&pos) };
+        // The list of files lives at the very end, i.e. in the last piece. It is read once, here.
+        let mut zf = match zip::ZipArchive::new(BufReader::with_capacity(1024 * 1024, tracked)) {
+            Ok(z) => z,
+            Err(e) => {
+                bad.push(last.clone());
+                details.push(format!("Cannot read the file list in {last}: {e}"));
+                continue;
+            }
+        };
+        let mut reclaim = if free_early { Reclaim::open(&paths) } else { None };
+        if free_early && reclaim.is_none() {
+            on_log("This drive cannot give space back early (it needs NTFS); keeping the zip whole while unpacking.");
+        }
+        let space = reclaim.as_mut().map(|r| (r, &*pos));
+        let result = extract_entries(&mut zf, output_dir, password, on_log, cancel, space, &mut checked);
+        if let Some(r) = reclaim {
+            freed.extend(r.freed);
+        }
+        match result {
+            Err(o) => {
+                stop = Some(o);
+                break;
+            }
+            Ok(failures) if failures.is_empty() => {}
             Ok(failures) => {
-                let mut bad: Vec<String> = Vec::new();
+                let before = bad.len();
                 for (_, s, e, _) in &failures {
                     for (vs, ve, name) in &spans {
                         if (*vs).max(*s) < (*ve).min((*e).max(s + 1)) && !bad.contains(name) {
@@ -557,43 +830,21 @@ fn builtin_zip(
                         }
                     }
                 }
-                let detail = failures.iter().map(|(n, _, _, m)| format!("{n}: {m}")).collect::<Vec<_>>().join("; ");
-                ExtractionOutcome::corrupt(bad, detail, String::new())
-            }
-        };
-    }
-
-    let (mut bad, mut details) = (Vec::new(), Vec::new());
-    for name in ordered_names {
-        on_log(&format!("Verifying and extracting {name}"));
-        let file = match File::open(staging_dir.join(name)) {
-            Ok(f) => f,
-            Err(e) => {
-                bad.push(name.clone());
-                details.push(format!("{name}: {e}"));
-                continue;
-            }
-        };
-        match zip::ZipArchive::new(BufReader::new(file)) {
-            Err(e) => {
-                bad.push(name.clone());
-                details.push(format!("{name}: {e}"));
-            }
-            Ok(mut zf) => match extract_entries(&mut zf, output_dir, password, on_log, cancel) {
-                Err(o) => return o,
-                Ok(f) if f.is_empty() => {}
-                Ok(f) => {
-                    bad.push(name.clone());
-                    details.push(format!("{name}: {} ({})", f[0].3, f[0].0));
+                if bad.len() == before {
+                    bad.push(last.clone());
                 }
-            },
+                details.push(failures.iter().map(|(n, _, _, m)| format!("{n}: {m}")).collect::<Vec<_>>().join("; "));
+            }
         }
     }
-    if bad.is_empty() {
-        ExtractionOutcome::ok(output_dir, String::new())
-    } else {
-        ExtractionOutcome::corrupt(bad, details.join("; "), String::new())
-    }
+    let mut outcome = match stop {
+        Some(o) => o,
+        None if bad.is_empty() => ExtractionOutcome::ok(output_dir, String::new()),
+        None => ExtractionOutcome::corrupt(bad, details.join("; "), String::new()),
+    };
+    outcome.freed_parts = freed;
+    outcome.files_checked = checked;
+    outcome
 }
 
 /// Seekable read-only view across `.zip.001`, `.zip.002`, ... without concatenating on disk.
@@ -693,5 +944,195 @@ Checksum error in the encrypted file roblox\world.bin. Corrupt file or wrong pas
     fn password_errors() {
         assert!(is_password_error("ERROR: Wrong password : secret.bin"));
         assert!(!is_password_error("Everything is Ok"));
+    }
+
+    // ---- low space mode ---------------------------------------------------
+
+    use std::io::Write;
+    use zip::unstable::write::FileOptionsExt;
+    use zip::write::SimpleFileOptions;
+
+    fn noise(len: usize) -> Vec<u8> {
+        let mut v = vec![0u8; len];
+        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut v);
+        v
+    }
+
+    /// Bytes the file really occupies on disk (holes do not count).
+    #[cfg(windows)]
+    fn on_disk(path: &Path) -> u64 {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCompressedFileSizeW(name: *const u16, high: *mut u32) -> u32;
+        }
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let mut high = 0u32;
+        // SAFETY: `wide` is NUL-terminated and `high` is a valid out-pointer.
+        let low = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &mut high) };
+        (u64::from(high) << 32) | u64::from(low)
+    }
+
+    /// A game-shaped zip: one big incompressible file (bigger than FREE_EVERY, so space is
+    /// freed in the middle of it), a small compressed one and a folder.
+    fn game_zip(path: &Path, opts: SimpleFileOptions) -> (Vec<u8>, Vec<u8>) {
+        let (big, small) = (noise(40 * 1024 * 1024), b"save data ".repeat(5000));
+        let mut zw = zip::ZipWriter::new(File::create(path).unwrap());
+        zw.add_directory("game/empty/", SimpleFileOptions::default()).unwrap();
+        zw.start_file("game/data.bin", opts.compression_method(zip::CompressionMethod::Stored)).unwrap();
+        zw.write_all(&big).unwrap();
+        zw.start_file("game/notes.txt", opts.compression_method(zip::CompressionMethod::Deflated)).unwrap();
+        zw.write_all(&small).unwrap();
+        zw.finish().unwrap().sync_all().unwrap();
+        (big, small)
+    }
+
+    fn unzip(dir: &Path, names: &[&str], password: Option<&str>, free_early: bool) -> ExtractionOutcome {
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        builtin_zip(dir, &names, &dir.join("out"), password, free_early, &|_| {}, &AtomicBool::new(false))
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_big_zip_gives_its_space_back_while_it_unpacks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_path = tmp.path().join("game.zip");
+        let (big, small) = game_zip(&zip_path, SimpleFileOptions::default());
+        let before = on_disk(&zip_path);
+        assert!(before > 40 * 1024 * 1024);
+
+        let o = unzip(tmp.path(), &["game.zip"], None, true);
+        assert!(o.success, "{}", o.error_detail);
+        assert_eq!(o.files_checked, 2);
+        assert_eq!(o.freed_parts, ["game.zip"]);
+        assert_eq!(fs::read(tmp.path().join("out/game/data.bin")).unwrap(), big);
+        assert_eq!(fs::read(tmp.path().join("out/game/notes.txt")).unwrap(), small);
+        assert!(tmp.path().join("out/game/empty").is_dir());
+        // All that is left of the 40 MB zip on disk is its file list and a few edges.
+        let after = on_disk(&zip_path);
+        assert!(after < 1024 * 1024, "zip still takes {after} of {before} bytes");
+    }
+
+    #[test]
+    fn normal_mode_leaves_the_zip_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_path = tmp.path().join("game.zip");
+        game_zip(&zip_path, SimpleFileOptions::default());
+        let original = fs::read(&zip_path).unwrap();
+        let o = unzip(tmp.path(), &["game.zip"], None, false);
+        assert!(o.success && o.freed_parts.is_empty() && o.files_checked == 2);
+        assert!(fs::read(&zip_path).unwrap() == original);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_wrong_password_is_caught_before_anything_is_freed() {
+        for aes in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let zip_path = tmp.path().join("game.zip");
+            let opts = if aes {
+                SimpleFileOptions::default().with_aes_encryption(zip::AesMode::Aes256, "sekiro-pass")
+            } else {
+                SimpleFileOptions::default().with_deprecated_encryption(b"sekiro-pass")
+            };
+            let (big, _) = game_zip(&zip_path, opts);
+            let original = fs::read(&zip_path).unwrap();
+
+            let none = unzip(tmp.path(), &["game.zip"], None, true);
+            assert_eq!(none.status, "PASSWORD_REQUIRED");
+            let wrong = unzip(tmp.path(), &["game.zip"], Some("subnautica-pass"), true);
+            assert_eq!(wrong.status, "WRONG_PASSWORD", "aes={aes}: {}", wrong.error_detail);
+            assert!(wrong.freed_parts.is_empty());
+            assert!(fs::read(&zip_path).unwrap() == original, "aes={aes}: the zip must still be whole");
+
+            let right = unzip(tmp.path(), &["game.zip"], Some("sekiro-pass"), true);
+            assert!(right.success, "aes={aes}: {}", right.error_detail);
+            assert_eq!(right.files_checked, 2);
+            assert!(fs::read(tmp.path().join("out/game/data.bin")).unwrap() == big);
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_damaged_file_is_reported_and_the_freed_zip_is_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_path = tmp.path().join("game.zip");
+        game_zip(&zip_path, SimpleFileOptions::default());
+        let mut bytes = fs::read(&zip_path).unwrap();
+        bytes[20 * 1024 * 1024] ^= 0xFF; // inside game/data.bin
+        fs::write(&zip_path, bytes).unwrap();
+
+        let o = unzip(tmp.path(), &["game.zip"], None, true);
+        assert_eq!(o.status, "CORRUPT_PARTS");
+        assert_eq!(o.corrupt_parts, ["game.zip"]);
+        assert_eq!(o.freed_parts, ["game.zip"]);
+        assert_eq!(o.files_checked, 1, "only the undamaged file counts as checked");
+        assert!(!tmp.path().join("out/game/data.bin").exists(), "a file that failed its checksum is not kept");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn split_zip_pieces_are_freed_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let whole = tmp.path().join("whole.zip");
+        let (big, _) = game_zip(&whole, SimpleFileOptions::default());
+        let bytes = fs::read(&whole).unwrap();
+        fs::remove_file(&whole).unwrap();
+        let names = ["game.zip.001", "game.zip.002", "game.zip.003"];
+        for (name, piece) in names.iter().zip(bytes.chunks(bytes.len() / 3 + 1)) {
+            fs::write(tmp.path().join(name), piece).unwrap();
+        }
+
+        let o = unzip(tmp.path(), &names, None, true);
+        assert!(o.success, "{}", o.error_detail);
+        assert_eq!(o.freed_parts, names);
+        assert!(fs::read(tmp.path().join("out/game/data.bin")).unwrap() == big);
+        let left: u64 = names.iter().map(|n| on_disk(&tmp.path().join(n))).sum();
+        assert!(left < 1024 * 1024, "pieces still take {left} bytes");
+    }
+
+    /// Needs WinRAR installed (Rar.exe to make the volumes, UnRAR.exe to read them); skipped otherwise.
+    #[test]
+    fn rar_volumes_are_deleted_as_unrar_moves_past_them() {
+        let rar = Path::new(r"C:\Program Files\WinRAR\Rar.exe");
+        if !rar.is_file() || discover_extractors(None).unrar.is_none() {
+            eprintln!("skipped: WinRAR is not installed");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        let files: Vec<(String, Vec<u8>)> = (1..=6).map(|i| (format!("data{i}.bin"), noise(900_000))).collect();
+        for (name, bytes) in &files {
+            fs::write(src.join(name), bytes).unwrap();
+        }
+        let made = Command::new(rar)
+            .args(["a", "-v1m", "-m0", "-ep", "-idq"])
+            .arg(tmp.path().join("game.rar"))
+            .arg(src.join("*"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let mut names: Vec<String> = fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+            .filter(|n| n.ends_with(".rar"))
+            .collect();
+        names.sort();
+        assert!(names.len() >= 5, "expected several volumes, got {names:?}");
+
+        let x = ArchiveExtractor::new(None);
+        let out = tmp.path().join("out");
+        let o = x.extract_batch(tmp.path(), &out, &names, None, true, &|_| {});
+        assert!(o.success, "{} / {}", o.error_detail, o.raw_output);
+        assert_eq!(o.files_checked, 6);
+        for (name, bytes) in &files {
+            assert!(&fs::read(out.join(name)).unwrap() == bytes, "{name} differs");
+        }
+        // Every volume but the last one was deleted while UnRAR was still running.
+        assert_eq!(o.freed_parts, names[..names.len() - 1]);
+        for gone in &o.freed_parts {
+            assert!(!tmp.path().join(gone).exists(), "{gone} should be gone");
+        }
     }
 }

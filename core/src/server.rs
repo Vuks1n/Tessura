@@ -36,6 +36,9 @@ fn transport_of(addr: &SocketAddr) -> &'static str {
     if is_loopback(addr) { "USB" } else { "LAN" }
 }
 
+/// Room left over on the drive after a new game's parts, so Windows itself keeps breathing.
+const SPACE_MARGIN: u64 = 256 * 1024 * 1024;
+
 fn err(code: StatusCode, msg: &str) -> Response {
     (code, Json(json!({ "error": msg }))).into_response()
 }
@@ -231,9 +234,6 @@ async fn create_batch(State(st): State<St>, ConnectInfo(addr): ConnectInfo<Socke
         None => st.staging_root().join(&group_name),
     };
     let extract_dir = st.extract_root().join(&group_name);
-    if let Err(e) = tokio::fs::create_dir_all(&staging_dir).await {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("cannot_create_staging_dir: {e}"));
-    }
 
     let mut parts = indexmap::IndexMap::new();
     for (i, item) in data.get("parts").and_then(Value::as_array).into_iter().flatten().enumerate() {
@@ -243,6 +243,35 @@ async fn create_batch(State(st): State<St>, ConnectInfo(addr): ConnectInfo<Socke
         let size = item.get("size_bytes").and_then(Value::as_u64).unwrap_or(0);
         let sha = item.get("sha256").and_then(Value::as_str).filter(|x| !x.is_empty()).map(str::to_string);
         parts.insert(name.clone(), PartRecord::new(&name, idx, size, sha));
+    }
+
+    // A new game is only taken on when its parts fit next to whatever is still arriving.
+    // The phone keeps the game and asks again later.
+    let need: u64 = parts.values().map(|p: &PartRecord| p.size_bytes).sum();
+    let (known, arriving) = {
+        let b = st.batches.lock().unwrap();
+        let arriving: u64 = b
+            .values()
+            .filter(|x| x.status == "RECEIVING")
+            .flat_map(|x| x.parts.values())
+            .map(|p| p.size_bytes.saturating_sub(p.received_bytes))
+            .sum();
+        (b.contains_key(&batch_id), arriving)
+    };
+    let free = free_space_bytes(&st.staging_root());
+    if !known && free > 0 && need + arriving + SPACE_MARGIN > free {
+        let short = json!({
+            "error": "not_enough_space",
+            "group_name": group_name,
+            "needed_bytes": need + arriving,
+            "free_space_bytes": free,
+            "device_name": device_name,
+        });
+        st.emit("space_short", short.clone());
+        return (StatusCode::INSUFFICIENT_STORAGE, Json(short)).into_response();
+    }
+    if let Err(e) = tokio::fs::create_dir_all(&staging_dir).await {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("cannot_create_staging_dir: {e}"));
     }
 
     let batch = Batch {
@@ -262,6 +291,8 @@ async fn create_batch(State(st): State<St>, ConnectInfo(addr): ConnectInfo<Socke
         created_at: now_ms(),
         device_id,
         device_name,
+        low_space: false,
+        files_checked: 0,
     };
     let out = batch.to_json();
     st.batches.lock().unwrap().insert(batch_id, batch);
