@@ -8,12 +8,14 @@ The PC receives, checks every byte, and unpacks archives by itself.
 > **Beta.** Tessura works, but it is young. Expect rough edges, and keep a copy of anything you
 > could not download again. There is no ready-made APK yet: the Android app is built from source.
 
+![A game in six parts, received and unpacked](docs/screenshots/receive-done.png)
+
+Six parts arrived, were checked and unpacked.
+
 | | |
 |---|---|
-| ![A game in six parts, received and unpacked](docs/screenshots/receive-done.png) | ![One part arrived damaged](docs/screenshots/receive-broken.png) |
-| Six parts arrived, were checked and unpacked. | One part arrived damaged. Only that part is sent again. |
-| ![Settings, with low space mode](docs/screenshots/settings.png) | <img src="docs/screenshots/phone-design.png" alt="The phone app" width="300"> |
-| Low space mode, in Settings. | The phone app (a design render; real screenshots will replace it). |
+| ![One part arrived damaged](docs/screenshots/receive-broken.png) | ![Settings, with low space mode](docs/screenshots/settings.png) |
+| One part arrived damaged. Only that part is sent again. | Low space mode, in Settings. |
 
 ## What makes it different
 
@@ -130,7 +132,12 @@ Made by Vuks1n.
 
 Tessura uses the typefaces [Hanken Grotesk](https://github.com/marcologous/hanken-grotesk) and
 [Urbanist](https://github.com/coreyhu/Urbanist) (both SIL Open Font License 1.1), and two
-interface sounds from uisfx (CC0). The licence texts for what the phone app ships are in
-`android/licenses/`. The installer can bundle [7-Zip](https://www.7-zip.org) (LGPL, with the
+interface sounds from uisfx (CC0). Their licence texts are in `android/licenses/` and
+`ui/fonts/OFL.txt`. The installer can bundle [7-Zip](https://www.7-zip.org) (LGPL, with the
 unRAR restriction) and ADB from the Android Open Source Project (Apache 2.0); both are fetched
 when the installer is built and are not part of this repository.
+
+## License
+
+Tessura's own code is under the [MIT License](LICENSE): use it, change it, share it, keep the
+copyright notice. The fonts and sounds keep their own licences, listed above.
