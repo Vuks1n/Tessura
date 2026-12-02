@@ -136,7 +136,7 @@ function mock(cmd) {
         return ((r * 7 + c * 13 + r * c) % 5) < 2;
       }));
       return wait({
-        version: '2.1.0', user_name: 'alex',
+        version: '2.1.1', user_name: 'alex',
         pairing: { host: '192.168.1.42', port: 54820, pc_name: 'DESKTOP-TESSURA', token: 'a94f82c10e7b4d319c28e501f6308d12' },
         qr, batches: mockBatches(kind),
         devices: [

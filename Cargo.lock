@@ -4041,7 +4041,7 @@ dependencies = [
 
 [[package]]
 name = "tessura-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "axum",
  "futures-util",
@@ -4062,7 +4062,7 @@ dependencies = [
 
 [[package]]
 name = "tessura-pc"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "hex",
  "serde",

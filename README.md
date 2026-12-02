@@ -57,6 +57,7 @@ administrator password, and it has these check marks:
 | Check mark | Default | What it does |
 |---|---|---|
 | 7-Zip | on | Puts `7z.exe` in Tessura's `tools` folder, so `.rar` and `.7z` unpack |
+| UnRAR | on | Puts `UnRAR.exe` there: low space mode for `.rar`, and a broken `.rar` part is named exactly |
 | ADB | on | Puts `adb.exe` there, so a phone can send over a USB cable |
 | Desktop shortcut | on | |
 | Start Tessura when Windows starts | off | Starts it in the tray at sign-in, without a window |
@@ -79,7 +80,7 @@ cargo run -p tessura-pc
 cargo build -p tessura-pc --release
 ```
 
-**Installer.** Downloads 7-Zip, ADB, Microsoft's WebView2 setup program and the NSIS compiler
+**Installer.** Downloads 7-Zip, UnRAR, ADB, Microsoft's WebView2 setup program and the NSIS compiler
 into `%TEMP%\tessura-installer` the first time (the sources are listed at the top of the
 script), then writes the installer to `dist\`. Nothing is installed on the build PC.
 
@@ -126,10 +127,13 @@ Tessura uses the typefaces [Hanken Grotesk](https://github.com/marcologous/hanke
 [Urbanist](https://github.com/coreyhu/Urbanist) (both SIL Open Font License 1.1), and two
 interface sounds from uisfx (CC0). Their licence texts are in `android/licenses/` and
 `ui/fonts/OFL.txt`. The installer can bundle [7-Zip](https://www.7-zip.org) (LGPL, with the
-unRAR restriction) and ADB from the Android Open Source Project (Apache 2.0); both are fetched
-when the installer is built and are not part of this repository.
+unRAR restriction), [UnRAR](https://www.rarlab.com) (freeware by Alexander Roshal) and ADB from
+the Android Open Source Project (Apache 2.0); they are fetched when the installer is built and
+are not part of this repository.
 
 ## License
 
-Tessura's own code is under the [MIT License](LICENSE): use it, change it, share it, keep the
-copyright notice. The fonts and sounds keep their own licences, listed above.
+Tessura's own code is under the [Apache License 2.0](LICENSE). You may use it, change it and
+share it, on these conditions: keep the licence and the [NOTICE](NOTICE) file with it, which
+credit **Vuks1n** and link to this repository, and say which files you changed. The fonts and
+sounds keep their own licences, listed above.

@@ -1,10 +1,10 @@
 ; Tessura PC installer (NSIS 3). Build it with installer\build.ps1, which fetches the parts,
 ; finds the release exe and passes the three defines below.
 ;
-;   /DVERSION=2.1.0  /DEXE_SOURCE=C:\...\tessura-pc.exe  /DPAYLOAD=C:\...\payload  /DOUT_FILE=C:\...\Tessura-Setup-2.1.0.exe
+;   /DVERSION=2.1.1  /DEXE_SOURCE=C:\...\tessura-pc.exe  /DPAYLOAD=C:\...\payload  /DOUT_FILE=C:\...\Tessura-Setup-2.1.1.exe
 ;
-; Installs for the current user only (no administrator prompt). The 7-Zip and ADB check marks
-; put those programs in Tessura's own "tools" folder, which is where the app looks for them.
+; Installs for the current user only (no administrator prompt). The 7-Zip, UnRAR and ADB check
+; marks put those programs in Tessura's own "tools" folder, which is where the app looks for them.
 
 Unicode true
 !include "MUI2.nsh"
@@ -13,7 +13,7 @@ Unicode true
 !include "FileFunc.nsh"
 
 !ifndef VERSION
-  !define VERSION "2.1.0"
+  !define VERSION "2.1.1"
 !endif
 !ifndef EXE_SOURCE
   !error "Pass /DEXE_SOURCE=<path to the release tessura-pc.exe> (installer\build.ps1 does this)."
@@ -104,6 +104,9 @@ Section "Tessura" SecApp
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
 
+  ; Remembered for updates: 0 here, 1 if the UnRAR section below runs.
+  WriteRegDWORD HKCU "Software\Tessura" "UnRAR" 0
+
   ; Start-with-Windows is written again below only if its box is ticked, so unticking it on a
   ; reinstall switches it off.
   DeleteRegValue HKCU "${RUN_KEY}" "Tessura"
@@ -117,6 +120,15 @@ Section "7-Zip (unpacks .rar and .7z)" Sec7z
   File "${PAYLOAD}\7zip\7z.exe"
   File "${PAYLOAD}\7zip\7z.dll"
   File "/oname=7-Zip-License.txt" "${PAYLOAD}\7zip\License.txt"
+SectionEnd
+!endif
+
+!if /FileExists "${PAYLOAD}\unrar\UnRAR.exe"
+Section "UnRAR (low space mode for .rar)" SecUnrar
+  SetOutPath "$INSTDIR\tools"
+  File "${PAYLOAD}\unrar\UnRAR.exe"
+  File "/oname=UnRAR-License.txt" "${PAYLOAD}\unrar\license.txt"
+  WriteRegDWORD HKCU "Software\Tessura" "UnRAR" 1
 SectionEnd
 !endif
 
@@ -159,6 +171,9 @@ SectionEnd
   !ifdef Sec7z
     !insertmacro MUI_DESCRIPTION_TEXT ${Sec7z} "Lets Tessura unpack .rar and .7z games. Goes in Tessura's own tools folder; a 7-Zip you already have is left alone."
   !endif
+  !ifdef SecUnrar
+    !insertmacro MUI_DESCRIPTION_TEXT ${SecUnrar} "The official unpacker for .rar. Lets low space mode free a .rar game while it unpacks, and names a broken part exactly. A WinRAR you already have is left alone."
+  !endif
   !ifdef SecAdb
     !insertmacro MUI_DESCRIPTION_TEXT ${SecAdb} "Android's USB tool. Needed to send from your phone over a cable instead of Wi-Fi."
   !endif
@@ -189,6 +204,19 @@ Function .onInit
     !ifdef Sec7z
       ${IfNot} ${FileExists} "$INSTDIR\tools\7z.exe"
         !insertmacro UnselectSection ${Sec7z}
+      ${EndIf}
+    !endif
+    !ifdef SecUnrar
+      ; UnRAR joined in 2.1.1. A copy installed before that has no record of the choice, so
+      ; it gets UnRAR if it took 7-Zip; after that, the recorded choice stands.
+      ReadRegDWORD $3 HKCU "Software\Tessura" "UnRAR"
+      ${If} ${Errors}
+        ClearErrors
+        ${IfNot} ${FileExists} "$INSTDIR\tools\7z.exe"
+          !insertmacro UnselectSection ${SecUnrar}
+        ${EndIf}
+      ${ElseIf} $3 == 0
+        !insertmacro UnselectSection ${SecUnrar}
       ${EndIf}
     !endif
     !ifdef SecAdb
@@ -239,6 +267,8 @@ Section "Uninstall"
   Delete "$INSTDIR\tools\7z.exe"
   Delete "$INSTDIR\tools\7z.dll"
   Delete "$INSTDIR\tools\7-Zip-License.txt"
+  Delete "$INSTDIR\tools\UnRAR.exe"
+  Delete "$INSTDIR\tools\UnRAR-License.txt"
   Delete "$INSTDIR\tools\adb.exe"
   Delete "$INSTDIR\tools\AdbWinApi.dll"
   Delete "$INSTDIR\tools\AdbWinUsbApi.dll"

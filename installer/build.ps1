@@ -4,6 +4,7 @@
 #
 # What it downloads (once, into %TEMP%\tessura-installer), all from the makers' own pages:
 #   7-Zip 26.06   github.com/ip7z/7zip            7z.exe + 7z.dll, bundled into the installer
+#   UnRAR         rarlab.com                      UnRAR.exe, bundled into the installer
 #   ADB           github.com/Genymobile/scrcpy    adb.exe + two DLLs, bundled into the installer
 #   WebView2      go.microsoft.com (Microsoft)    small setup program, only used on a PC that lacks WebView2
 #   NSIS 3        github.com/tauri-apps/binary-releases   the program that builds the installer
@@ -18,11 +19,12 @@ $root = Split-Path -Parent $here
 $work = Join-Path $env:TEMP 'tessura-installer'      # short path: NSIS dislikes very long ones
 $dl = Join-Path $work 'dl'
 $payload = Join-Path $work 'payload'
-New-Item -ItemType Directory -Force $dl, "$payload\7zip", "$payload\adb", "$payload\webview2" | Out-Null
+New-Item -ItemType Directory -Force $dl, "$payload\7zip", "$payload\unrar", "$payload\adb", "$payload\webview2" | Out-Null
 
 $parts = @(
   @{ File = '7z2606-x64.exe';                  Url = 'https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe' },
   @{ File = '7zr.exe';                         Url = 'https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe' },
+  @{ File = 'unrarw64.exe';                    Url = 'https://www.rarlab.com/rar/unrarw64.exe' },
   @{ File = 'scrcpy-win64.zip';                Url = 'https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-win64-v5.0.1.zip' },
   @{ File = 'MicrosoftEdgeWebview2Setup.exe';  Url = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' },
   @{ File = 'nsis-3.zip';                      Url = 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3/nsis-3.zip' }
@@ -40,6 +42,12 @@ foreach ($p in $parts) {
 # 7-Zip's setup program is a 7z archive with a small program in front; 7zr unpacks it.
 & "$dl\7zr.exe" x -y "-o$payload\7zip" "$dl\7z2606-x64.exe" 7z.exe 7z.dll License.txt | Out-Null
 if (-not (Test-Path "$payload\7zip\7z.exe")) { throw 'Could not unpack 7-Zip' }
+
+# UnRAR comes as a self-extracting archive. 7-Zip unpacks it, so it is never run here.
+$unrar = Join-Path $work 'unrar'
+& "$payload\7zip\7z.exe" x -y "-o$unrar" "$dl\unrarw64.exe" | Out-Null
+if (-not (Test-Path "$unrar\UnRAR.exe")) { throw 'Could not unpack UnRAR' }
+Copy-Item "$unrar\UnRAR.exe", "$unrar\license.txt" "$payload\unrar\" -Force
 
 $scrcpy = Join-Path $work 'scrcpy'
 if (-not (Test-Path $scrcpy)) { Expand-Archive -Path "$dl\scrcpy-win64.zip" -DestinationPath $scrcpy }

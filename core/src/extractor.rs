@@ -923,14 +923,21 @@ fn rar_packed_sizes(unrar: &Path, archive: &Path, pw_arg: &str) -> Option<Vec<u6
     if !out.status.success() {
         return None;
     }
+    parse_rar_list(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Reads the output of `unrar lt`.
+fn parse_rar_list(text: &str) -> Option<Vec<u64>> {
     let mut sizes = Vec::new();
     let mut in_file = false;
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    for line in text.lines() {
         let Some((key, value)) = line.split_once(':') else { continue };
         match (key.trim(), value.trim()) {
             ("Type", kind) => {
                 in_file = kind == "File";
-                if !in_file && kind != "Directory" {
+                // "Service" is the archive's own bookkeeping (newer UnRARs list it): it is not
+                // unpacked and only pushes the files further along. Links are not worth the risk.
+                if !in_file && !matches!(kind, "Directory" | "Service") {
                     return None;
                 }
             }
@@ -1572,6 +1579,30 @@ Checksum error in the encrypted file roblox\world.bin. Corrupt file or wrong pas
         for gone in &o.freed_parts {
             assert!(!tmp.path().join(gone).exists(), "{gone} should be gone");
         }
+    }
+
+    #[test]
+    fn the_rar_file_list_gives_packed_sizes_of_files_only() {
+        // One entry of `unrar lt`, the way UnRAR lays it out.
+        let entry = |name: &str, kind: &str, packed: Option<u64>| {
+            let mut lines = vec![String::new(), format!("        Name: {name}"), format!("        Type: {kind}")];
+            lines.extend(packed.map(|n| format!(" Packed size: {n}")));
+            lines.push("       Ratio: 100%".into());
+            lines.join("\n") + "\n"
+        };
+        let head = ["UNRAR 7.30 x64 freeware", "", "Archive: one.rar", "Details: RAR 5", ""].join("\n");
+        // UnRAR 7.30 also lists the archive's own "QO" record; older ones leave it out.
+        let list = [
+            head,
+            entry("a: odd name.bin", "File", Some(3_000_000)),
+            entry("sub", "Directory", None),
+            entry("sub/b.bin", "File", Some(7)),
+            entry("QO", "Service", Some(121)),
+        ]
+        .concat();
+        assert_eq!(parse_rar_list(&list), Some(vec![3_000_000, 7]));
+        let with_link = list + &entry("shortcut", "Windows symbolic link", Some(0));
+        assert_eq!(parse_rar_list(&with_link), None);
     }
 
     /// One big `.rar` made by the real WinRAR, unpacked in low space mode. `extra` are Rar.exe
