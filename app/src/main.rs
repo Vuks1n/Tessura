@@ -268,8 +268,9 @@ pub fn show_main(app: &tauri::AppHandle) {
         return;
     }
     if let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main") {
+        // The config keeps the window hidden at launch (see `--tray` in setup), so ask for it here.
         if let Ok(builder) = tauri::WebviewWindowBuilder::from_config(app, cfg) {
-            let _ = builder.build();
+            let _ = builder.visible(true).build();
         }
     }
 }
@@ -486,6 +487,15 @@ fn main() {
             ctx.save_settings();
             app.manage(ctx);
             state.resume_interrupted();
+            // `--tray` is how Windows starts Tessura at sign-in: receive in the background, no
+            // window. Opening it from the Start menu or the tray icon shows the window as usual.
+            if std::env::args().any(|a| a == "--tray") {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.destroy();
+                }
+            } else {
+                show_main(app.handle());
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

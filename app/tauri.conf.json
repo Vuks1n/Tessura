@@ -17,6 +17,7 @@
         "minWidth": 780,
         "minHeight": 540,
         "center": true,
+        "visible": false,
         "decorations": false,
         "theme": "Dark",
         "backgroundColor": "#05070d"

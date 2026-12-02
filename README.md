@@ -74,3 +74,26 @@ python -m http.server 5178 --directory ui
 ```
 
 Then open `http://localhost:5178/?state=corrupt` (also `empty`, `receiving`, `done`).
+
+## Windows installer
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\build.ps1
+```
+
+Makes `Tessura-Setup-<version>.exe` (in `dist\`, with a copy in your Downloads folder). The first
+run downloads 7-Zip, ADB, Microsoft's WebView2 setup program and the NSIS compiler into
+`%TEMP%\tessura-installer`; nothing is installed on the build PC. The sources are listed at the
+top of [installer/build.ps1](installer/build.ps1).
+
+The installer is per-user (no administrator prompt) and has these check marks:
+
+| Check mark | Default | What it does |
+|---|---|---|
+| 7-Zip | on | Puts `7z.exe` in Tessura's `tools` folder, so `.rar` and `.7z` unpack |
+| ADB | on | Puts `adb.exe` there, so a phone can send over a USB cable |
+| Desktop shortcut | on | |
+| Start Tessura when Windows starts | off | Runs `tessura-pc.exe --tray` at sign-in: in the tray, no window |
+
+The app icon and the installer pictures come from `installer/art/source.png`
+(`installer/art/make.ps1` crops it, then `cargo tauri icon` makes every size).
