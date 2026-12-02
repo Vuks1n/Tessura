@@ -3,30 +3,41 @@
 ## Your job: build the Android APK. Nothing else.
 
 The owner opened this Codespace to get an installable APK of the phone app in `android/`.
-Produce `android/app/build/outputs/apk/debug/app-debug.apk` and tell the owner where it is.
+Produce the **release** APK, `android/app/build/outputs/apk/release/app-release.apk`, and tell the
+owner where it is.
 
 ```bash
 cd android
-gradle testDebugUnitTest assembleDebug --stacktrace
+gradle testDebugUnitTest assembleRelease --stacktrace
 ```
+
+Release, not debug, on purpose: a debug build of a Compose app is several times slower on a real
+phone, and the owner noticed. The release build is already set to sign with the debug key, so it
+installs like any other APK. If it does not install over an older debug copy, the owner
+uninstalls the old one first.
+
+If `assembleRelease` fails only in the shrinking step (R8), set `isMinifyEnabled = false` for
+`release` in `android/app/build.gradle.kts` and build again; say that you did.
 
 There is no Gradle wrapper; use the `gradle` on PATH (8.7). Java 17 and the Android SDK
 (platform 34, build-tools 34.0.0) were installed by `.devcontainer/setup-android.sh`, which also
 wrote `android/local.properties`. If the SDK is missing, run `bash .devcontainer/setup-android.sh`.
 
-## Before the first build: start from what is on GitHub
+## Before each build: take what is on GitHub, keep your earlier fixes
 
-The whole phone app was rewritten since the last build. If this Codespace still has old local
-edits under `android/`, they belong to code that no longer exists and will only cause conflicts.
-Set them aside (the stash keeps them recoverable) and take what is on GitHub:
+The phone app's source changes on GitHub between builds. Compile fixes you made here earlier and
+did not push are still wanted wherever the code they touch is unchanged:
 
 ```bash
-git stash -u
-git fetch origin && git reset --hard origin/main
+git stash -u                                      # set local edits aside (nothing to stash is fine)
+git fetch origin && git reset --hard origin/main  # take the current source
+git stash pop                                     # bring the earlier fixes back
 ```
 
-If `git stash` saved anything, or `git log origin/main..HEAD` showed local commits before the
-reset, tell the owner so, in one line.
+Where `git stash pop` reports a conflict, the file was rewritten on GitHub: keep GitHub's version
+of that file (`git checkout --theirs <file>` is NOT what you want here; use
+`git checkout origin/main -- <file>`), then fix whatever the compiler reports in it afresh. If
+`git log origin/main..HEAD` showed local commits before the reset, tell the owner in one line.
 
 ## Expect compile errors, and fix them
 
@@ -66,8 +77,8 @@ likely fail. Fix what the compiler reports and build again until it passes.
 1. Say the APK path and its size, and that in the Codespace file explorer the owner can
    right-click it and choose Download.
 2. List every file you changed and why, in a few lines.
-3. Commit only the source fixes, as the repo owner. Never add `Co-Authored-By` lines or any other
-   AI attribution to commits or pull requests.
+3. Commit only the source fixes, as the repo owner, and **push them** (`git push origin main`).
+   Fixes that stay only in this Codespace have to be redone the next time the source changes.
+   Never add `Co-Authored-By` lines or any other AI attribution to commits or pull requests.
 
-Only a debug APK is needed. A release build is already set to sign with the debug key
-(`gradle assembleRelease`) if the owner asks for one.
+A debug APK (`gradle assembleDebug`) is only for chasing a crash; the owner installs the release one.

@@ -100,10 +100,13 @@ async function refresh() {
     return;
   }
   const ids = S.snap.batches.map((b) => b.batch_id);
-  if (S.selected && !ids.includes(S.selected)) S.selected = null;
-  if (!S.selected && ids.length) {
-    const pick = [...S.snap.batches].reverse().find((b) => b.status !== 'EXTRACTED' && b.status !== 'COMPLETED');
-    S.selected = (pick ?? S.snap.batches[S.snap.batches.length - 1]).batch_id;
+  if (S.phoneFilter && !deviceById(S.phoneFilter)) S.phoneFilter = null;
+  // With a phone chosen, only its transfers can be the one on screen.
+  const pool = S.snap.batches.filter(inFilter);
+  if (S.selected && !pool.some((b) => b.batch_id === S.selected)) S.selected = null;
+  if (!S.selected && pool.length) {
+    const pick = [...pool].reverse().find((b) => b.status !== 'EXTRACTED' && b.status !== 'COMPLETED');
+    S.selected = (pick ?? pool[pool.length - 1]).batch_id;
   }
   for (const key of [...S.checked]) if (!ids.includes(key.split('::')[0])) S.checked.delete(key);
   trackRate();
@@ -153,9 +156,33 @@ const recentDevice = () => (S.snap?.devices ?? [])
   .filter((d) => Date.now() - d.last_seen < 5 * 60e3)
   .sort((a, b) => b.last_seen - a.last_seen)[0];
 
+const HERE_MS = 5 * 60e3;
+const deviceById = (id) => (S.snap?.devices ?? []).find((d) => d.id === id) ?? null;
+const inFilter = (b) => !S.phoneFilter || b.device_id === S.phoneFilter;
+const via = (transport) => (transport === 'USB' ? 'USB' : 'Wi-Fi');
+
+/** Every phone worth choosing between: here right now, or with transfers in the list. */
+function phoneChoices() {
+  const now = Date.now();
+  const list = [];
+  for (const d of S.snap?.devices ?? []) {
+    const count = S.snap.batches.filter((b) => b.device_id === d.id).length;
+    const here = now - d.last_seen < HERE_MS;
+    if (here || count) list.push({ id: d.id, name: d.name || 'Phone', how: via(d.transport), here, count, seen: d.last_seen });
+  }
+  list.sort((a, b) => b.seen - a.seen);
+  // A phone that is plugged in but has not talked to Tessura yet is only known by its model.
+  if (S.usb?.state === 'ready' && !list.some((p) => p.here && p.how === 'USB')) {
+    list.push({ id: null, name: S.usb.model || 'Phone', how: 'USB', here: true, count: 0, plugged: true });
+  }
+  return list;
+}
+
 function phoneLabel() {
   const b = selectedBatch();
   if (b?.device_name) return b.device_name;
+  const chosen = deviceById(S.phoneFilter);
+  if (chosen) return chosen.name || 'Phone';
   if (S.usb?.state === 'ready') return S.usb.model || 'Phone';
   if (b && ACTIVE.has(b.status)) return b.transport === 'USB' ? 'Phone on USB' : 'Phone on Wi-Fi';
   const recent = recentDevice();
@@ -170,9 +197,23 @@ function renderStatus() {
   const active = S.snap.batches.find((b) => ACTIVE.has(b.status));
   let state = 'idle';
   let label = 'Waiting for phone';
+  const choices = phoneChoices();
+  const shown = selectedBatch();
+  const chosen = deviceById(S.phoneFilter);
+  const hereNow = (id) => choices.some((p) => p.id === id && p.here);
   if (active) {
     state = 'busy';
     label = active.status === 'RECEIVING' ? `Receiving ${active.group_name}` : `Extracting ${active.group_name}`;
+  } else if (shown?.device_name) {
+    // the phone that sent what is on screen, and how it sent it
+    state = hereNow(shown.device_id) ? 'ready' : 'idle';
+    label = `${shown.device_name} on ${via(shown.transport)}`;
+  } else if (chosen) {
+    state = hereNow(chosen.id) ? 'ready' : 'idle';
+    label = `${chosen.name || 'Phone'} on ${via(chosen.transport)}`;
+  } else if (choices.filter((p) => p.here).length > 1) {
+    state = 'ready';
+    label = `${choices.filter((p) => p.here).length} phones here`;
   } else if (S.usb?.state === 'ready') {
     state = 'ready';
     label = `${S.usb.model || 'Phone'} on USB`;
@@ -184,8 +225,40 @@ function renderStatus() {
     label = 'Allow USB debugging';
   }
   pill.dataset.state = state;
+  if (choices.length > 1) pill.dataset.menu = '1'; else delete pill.dataset.menu;
+  pill.title = choices.length > 1 ? 'Choose a phone' : 'Connection';
   text.textContent = label;
+  if (!$('#phone-menu').hidden) renderPhoneMenu();
   rays?.setIntensity(state === 'busy' ? 1.35 : 1);
+}
+
+/** Look at one phone's transfers (null = all of them). */
+function choosePhone(id) {
+  S.phoneFilter = id;
+  const first = [...S.snap.batches].reverse().find((b) => !id || b.device_id === id);
+  S.selected = first ? first.batch_id : null;
+  $('#phone-menu').hidden = true;
+  $('#link-status').setAttribute('aria-expanded', 'false');
+  setView('receive');
+  render();
+}
+
+function renderPhoneMenu() {
+  const choices = phoneChoices();
+  const row = (label, small, checked, onclick, disabled = false) => el('button', {
+    role: 'menuitemradio', 'aria-checked': String(checked), disabled: disabled || null, onclick,
+  }, label, el('small', {}, small));
+  $('#phone-menu').replaceChildren(
+    row('All phones', plural(S.snap.batches.length, 'transfer'), !S.phoneFilter, () => choosePhone(null)),
+    ...choices.map((p) => row(
+      p.name,
+      p.plugged
+        ? 'USB · plugged in, has not sent anything yet'
+        : `${p.how} · ${p.here ? 'here now' : `seen ${seenAgo(p.seen)}`}${p.count ? ` · ${plural(p.count, 'transfer')}` : ''}`,
+      S.phoneFilter === p.id && !p.plugged,
+      () => choosePhone(p.id),
+      p.plugged,
+    )));
 }
 
 function renderRail() {
@@ -194,19 +267,16 @@ function renderRail() {
   $('.recv').classList.toggle('is-empty', all.length === 0);
   rail.replaceChildren(el('div', { class: 'h' }, 'Transfers'));
   const phones = new Map(all.filter((b) => b.device_id).map((b) => [b.device_id, b.device_name || 'Phone']));
-  if (phones.size < 2 || !phones.has(S.phoneFilter)) S.phoneFilter = null;
+  const chosen = deviceById(S.phoneFilter);
+  if (chosen && !phones.has(chosen.id)) phones.set(chosen.id, chosen.name || 'Phone');
   if (phones.size >= 2) {
-    const pick = (id) => {
-      S.phoneFilter = id;
-      const first = all.find((b) => !id || b.device_id === id);
-      if (first) S.selected = first.batch_id;
-      render();
-    };
+    const pick = (id) => choosePhone(id);
     rail.append(el('div', { class: 'phone-filter', role: 'group', 'aria-label': 'Show transfers from' },
       el('button', { class: 'chip', 'aria-pressed': String(!S.phoneFilter), onclick: () => pick(null) }, 'All'),
       [...phones].map(([id, name]) => el('button', { class: 'chip', 'aria-pressed': String(S.phoneFilter === id), onclick: () => pick(id) }, name))));
   }
   const list = S.phoneFilter ? all.filter((b) => b.device_id === S.phoneFilter) : all;
+  if (S.phoneFilter && !list.length) rail.append(el('div', { class: 'note', style: 'padding: 4px 12px' }, 'Nothing from this phone yet.'));
   for (const b of list) {
     const d = describe(b);
     const minis = b.parts.slice(0, 12).map((p) => {
@@ -491,7 +561,8 @@ function renderHead() {
   if (!b) {
     const name = S.snap.user_name ? `, ${S.snap.user_name.charAt(0).toUpperCase()}${S.snap.user_name.slice(1)}` : '';
     g.textContent = `${greetingWord()}${name}`;
-    h.innerHTML = "I'm <strong>ready to receive</strong> from your phone";
+    const from = deviceById(S.phoneFilter)?.name;
+    h.innerHTML = from ? `I'm <strong>ready to receive</strong> from ${esc(from)}` : "I'm <strong>ready to receive</strong> from your phone";
     stats.push('Plug in with USB, or scan the pairing code once');
     actions.push(button('Pair phone', () => setView('pair'), { kind: 'solid', ico: 'qr' }));
     actions.push(button('Check USB', (e) => checkUsb(e.currentTarget, '#recv-note'), { ico: 'usb' }));
@@ -674,7 +745,24 @@ async function forgetPhone(d) {
   scheduleRefresh(0);
 }
 
+function renderUpdate() {
+  const up = S.snap.update;
+  $('#update-on').setAttribute('aria-checked', String(Boolean(S.snap.update_check)));
+  $('#update-get').hidden = !up;
+  $('#update-note').textContent = up
+    ? `Tessura ${up.version} is out. You have ${S.snap.version}.`
+    : S.updateNote || (S.snap.update_check
+      ? 'Looks on GitHub for a newer Tessura when it starts, and tells you. Nothing installs by itself.'
+      : 'Off: Tessura does not look for newer versions, and shows no update notice.');
+  $('#about-note').textContent = `Tessura ${S.snap.version}. Made by ${S.snap.made_by || 'Vuks1n'}.`;
+  $('#about-repo').textContent = (S.snap.repo_url || '').replace('https://', '') || 'Project page';
+  const foot = $('#footer-update');
+  foot.hidden = !up;
+  if (up) foot.textContent = `Update to ${up.version}`;
+}
+
 function renderSettings() {
+  renderUpdate();
   $('#low-space').setAttribute('aria-checked', String(Boolean(S.snap.low_space)));
   $('#low-space-note').textContent = `${fmtBytes(S.snap.free_space_bytes ?? 0)} free right now. `
     + (S.snap.low_space ? 'On for every game.' : 'Off, but it turns itself on for any game that would not fit otherwise.');
@@ -816,7 +904,41 @@ function wire() {
     setView(next.dataset.view);
     next.focus();
   });
-  $('#link-status').addEventListener('click', () => setView('pair'));
+  // One phone: the pill is a shortcut to pairing. Two or more: it opens the list to choose from.
+  $('#link-status').addEventListener('click', (e) => {
+    const menu = $('#phone-menu');
+    if (phoneChoices().length < 2) return setView('pair');
+    e.stopPropagation();
+    menu.hidden = !menu.hidden;
+    $('#link-status').setAttribute('aria-expanded', String(!menu.hidden));
+    if (!menu.hidden) renderPhoneMenu();
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#phone-menu')) $('#phone-menu').hidden = true;
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') $('#phone-menu').hidden = true;
+  });
+
+  $('#update-on').addEventListener('click', async () => {
+    await call('set_update_check', { value: !S.snap?.update_check });
+    scheduleRefresh(0);
+  });
+  $('#update-check').addEventListener('click', async () => {
+    S.updateNote = 'Looking…';
+    renderSettings();
+    try {
+      const found = await call('check_update_now');
+      S.updateNote = found ? '' : `Tessura ${S.snap.version} is the newest.`;
+    } catch (err) {
+      S.updateNote = String(err);
+    }
+    scheduleRefresh(0);
+  });
+  const getUpdate = () => S.snap?.update && call('open_url', { url: S.snap.update.url });
+  $('#update-get').addEventListener('click', getUpdate);
+  $('#footer-update').addEventListener('click', getUpdate);
+  $('#about-repo').addEventListener('click', () => call('open_url', { url: S.snap.repo_url }));
 
   document.querySelector('[data-win="min"]').addEventListener('click', win.minimize);
   document.querySelector('[data-win="max"]').addEventListener('click', win.toggleMaximize);
@@ -866,6 +988,7 @@ function wire() {
   onEvent(({ type, payload }) => {
     switch (type) {
       case 'client_connected': S.phoneSeenAt = Date.now(); scheduleRefresh(); break;
+      case 'update_available': scheduleRefresh(0); break;
       case 'batch_cancelled': toast(`${payload.group_name} was cancelled on the phone.`); scheduleRefresh(0); break;
       case 'space_short': toast(`Not enough space for ${payload.group_name}: it needs ${fmtBytes(payload.needed_bytes)}, ${fmtBytes(payload.free_space_bytes)} free.`); break;
       case 'toast_ping':

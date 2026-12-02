@@ -2,10 +2,11 @@
 #![windows_subsystem = "windows"]
 
 mod notify;
+mod update;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
@@ -51,6 +52,9 @@ struct Settings {
     notify: Prefs,
     #[serde(default)]
     low_space: bool,
+    /// Off = look for a newer Tessura on GitHub at start (the default).
+    #[serde(default)]
+    no_update_check: bool,
 }
 
 pub struct Ctx {
@@ -62,6 +66,9 @@ pub struct Ctx {
     pub toasts: Mutex<Vec<Value>>,
     pub prefs: RwLock<Prefs>,
     pub throttle: Mutex<HashMap<String, Instant>>,
+    /// The newer release found on GitHub, if any: {version, url}.
+    update: Mutex<Option<Value>>,
+    no_update_check: AtomicBool,
 }
 
 impl Ctx {
@@ -71,6 +78,7 @@ impl Ctx {
             extract_dir: Some(self.state.extract_root()),
             notify: self.prefs.read().unwrap().clone(),
             low_space: self.state.low_space.load(Ordering::Relaxed),
+            no_update_check: self.no_update_check.load(Ordering::Relaxed),
         };
         if let Some(dir) = self.settings_path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -92,6 +100,10 @@ fn snapshot(ctx: State<Ctx>) -> Value {
         "devices": ctx.state.devices_json(),
         "notify": *ctx.prefs.read().unwrap(),
         "low_space": ctx.state.low_space.load(Ordering::Relaxed),
+        "update": ctx.update.lock().unwrap().clone(),
+        "update_check": !ctx.no_update_check.load(Ordering::Relaxed),
+        "repo_url": update::REPO_URL,
+        "made_by": update::MADE_BY,
         "free_space_bytes": free_space_bytes(&ctx.state.staging_root()),
         "staging_dir": ctx.state.staging_root(),
         "extract_dir": ctx.state.extract_root(),
@@ -226,6 +238,33 @@ fn set_pref(ctx: State<Ctx>, key: String, value: bool) {
         }
     }
     ctx.save_settings();
+}
+
+/// Look for a newer release right now. Null when this is the latest.
+#[tauri::command]
+async fn check_update_now(app: tauri::AppHandle) -> Result<Value, String> {
+    let found = tauri::async_runtime::spawn_blocking(update::check).await.map_err(|e| e.to_string())??;
+    *app.state::<Ctx>().update.lock().unwrap() = found.clone();
+    Ok(found.unwrap_or(Value::Null))
+}
+
+/// Switch the look-for-updates-at-start check, and the notice that comes with it, on or off.
+#[tauri::command]
+fn set_update_check(ctx: State<Ctx>, value: bool) {
+    ctx.no_update_check.store(!value, Ordering::Relaxed);
+    if !value {
+        *ctx.update.lock().unwrap() = None;
+    }
+    ctx.save_settings();
+}
+
+/// Open one of the project's GitHub pages (a release, the repo) in the browser. Nothing else.
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://github.com/") {
+        return Err("Only the project's GitHub pages can be opened from here.".into());
+    }
+    std::process::Command::new("explorer").arg(&url).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -474,7 +513,10 @@ fn main() {
             ))?;
             let port = server.addr.port();
 
+            let look_for_update = !settings.no_update_check;
             let ctx = Ctx {
+                update: Mutex::new(None),
+                no_update_check: AtomicBool::new(settings.no_update_check),
                 pairing: RwLock::new(PairingInfo::new(port, Some(token))),
                 usb: UsbBridge::new(state.tools_dir.clone(), port),
                 state: state.clone(),
@@ -486,6 +528,27 @@ fn main() {
             };
             ctx.save_settings();
             app.manage(ctx);
+            if look_for_update {
+                // A little after start, off the main thread: a slow network must not hold the window up.
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(8));
+                    let Ok(Some(found)) = update::check() else { return };
+                    if let Some(ctx) = handle.try_state::<Ctx>() {
+                        *ctx.update.lock().unwrap() = Some(found.clone());
+                    }
+                    let _ = handle.emit("tessura", json!({ "type": "update_available", "payload": found }));
+                    notify::push_toast(
+                        &handle,
+                        json!({
+                            "tone": "warn",
+                            "title": format!("<strong>Tessura {}</strong> is out", found["version"].as_str().unwrap_or("")),
+                            "sub": format!("You have {}. Switch this notice off in Settings.", env!("CARGO_PKG_VERSION")),
+                            "actions": [{ "label": "Get it", "cmd": "open_url", "args": { "url": found["url"] }, "solid": true }],
+                        }),
+                    );
+                });
+            }
             state.resume_interrupted();
             // `--tray` is how Windows starts Tessura at sign-in: receive in the background, no
             // window. Opening it from the Start menu or the tray icon shows the window as usual.
@@ -513,6 +576,9 @@ fn main() {
             forget_device,
             set_pref,
             set_low_space,
+            check_update_now,
+            set_update_check,
+            open_url,
             test_toast,
             reveal,
             quit_app,

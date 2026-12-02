@@ -123,6 +123,13 @@ class AppStore(context: Context) {
     var wifiOnly: Boolean
         get() = prefs.getBoolean("wifi_only", false)
         set(v) = prefs.edit().putBoolean("wifi_only", v).apply()
+    /** Look on GitHub for a newer Tessura at start, and say so when there is one. */
+    var updateCheck: Boolean
+        get() = prefs.getBoolean("update_check", true)
+        set(v) = prefs.edit().putBoolean("update_check", v).apply()
+    var updateCheckedAt: Long
+        get() = prefs.getLong("update_checked_at", 0L)
+        set(v) = prefs.edit().putLong("update_checked_at", v).apply()
     var sounds: Boolean
         get() = prefs.getBoolean("sounds", false)
         set(v) = prefs.edit().putBoolean("sounds", v).apply()

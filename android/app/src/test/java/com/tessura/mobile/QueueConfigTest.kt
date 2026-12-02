@@ -1,5 +1,6 @@
 package com.tessura.mobile
 
+import com.tessura.mobile.core.isNewer
 import com.tessura.mobile.engine.FileKind
 import com.tessura.mobile.engine.LinkParser
 import com.tessura.mobile.engine.QueueConfig
@@ -40,6 +41,15 @@ class QueueConfigTest {
     fun aWindowStartingOnSundayRunsIntoMonday() {
         val q = QueueConfig(id = "s", name = "Sun", scheduled = true, days = setOf(7), startMin = 23 * 60, stopMin = 60)
         assertTrue(q.windowOpen(day = 1, minute = 30))
+    }
+
+    @Test
+    fun aNewerReleaseIsToldApartFromTheSameOrAnOlderOne() {
+        assertTrue(isNewer("v2.1.0", "2.0.0"))
+        assertTrue(isNewer("2.10", "2.9.4"))
+        assertFalse(isNewer("v2.0.0", "2.0.0"))
+        assertFalse(isNewer("1.9.9", "2.0.0"))
+        assertFalse(isNewer("", "2.0.0"))
     }
 
     @Test

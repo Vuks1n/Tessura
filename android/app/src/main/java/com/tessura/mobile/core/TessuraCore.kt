@@ -12,6 +12,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
+import androidx.compose.runtime.Stable
 import com.tessura.mobile.R
 import com.tessura.mobile.data.AppStore
 import com.tessura.mobile.data.Notifier
@@ -38,6 +39,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
@@ -51,17 +53,22 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.util.Calendar
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 /**
  * Everything the app does, in one place that outlives the screen: downloads, queues, sending to
  * PCs. It belongs to the app process, not to an Activity, so closing the window does not stop a
  * download or a transfer while the keep-alive service holds the process.
  */
+@Stable // the screens hold one instance for the life of the app; this lets Compose skip work
 class TessuraCore private constructor(private val app: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val store = AppStore(app)
@@ -101,6 +108,19 @@ class TessuraCore private constructor(private val app: Context) {
     /** Rebuilding the screen's state is asked for many times a second; this runs it at most ~12. */
     private val dirty = Channel<Unit>(Channel.CONFLATED)
 
+    /**
+     * Everything a tap asks for runs here, one after another, off the screen's thread: saving to
+     * the database and closing a connection must never make a button feel slow.
+     */
+    private val actions = CoroutineScope(SupervisorJob() + Executors.newSingleThreadExecutor().asCoroutineDispatcher())
+
+    private fun act(block: () -> Unit) {
+        actions.launch { runCatching(block) }
+    }
+
+    private val http = OkHttpClient()
+    private val version: String = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull() ?: "0"
+
     private val engine = SegmentedDownloadEngine(
         downloadDir = downloadDir,
         store = DownloadStateStore(app),
@@ -137,6 +157,58 @@ class TessuraCore private constructor(private val app: Context) {
         engine.pump()
         armAlarm()
         refreshPcs()
+        if (store.updateCheck && System.currentTimeMillis() - store.updateCheckedAt > 6 * 60 * 60 * 1000L) checkForUpdate(announce = true)
+    }
+
+    // ------------------------------------------------------------------ updates
+
+    /** Look on GitHub for a newer release. It only looks; the user decides whether to get it. */
+    fun checkForUpdate(announce: Boolean = false) {
+        if (!announce) _state.update { it.copy(updateNote = "Looking…") }
+        scope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val request = Request.Builder()
+                    .url("https://api.github.com/repos/$REPO/releases/latest")
+                    .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", "tessura-android")
+                    .build()
+                http.newCall(request).execute().use { resp ->
+                    if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+                    val release = JSONObject(resp.body?.string() ?: "{}")
+                    val tag = release.optString("tag_name")
+                    if (!isNewer(tag, version)) return@use null
+                    val assets = release.optJSONArray("assets")
+                    var url = release.optString("html_url", REPO_URL)
+                    if (assets != null) {
+                        for (i in 0 until assets.length()) {
+                            val link = assets.getJSONObject(i).optString("browser_download_url")
+                            if (link.endsWith(".apk", ignoreCase = true)) url = link
+                        }
+                    }
+                    UpdateUi(tag.trimStart('v', 'V'), url)
+                }
+            }
+            store.updateCheckedAt = System.currentTimeMillis()
+            val found = result.getOrNull()
+            _state.update {
+                it.copy(
+                    update = found,
+                    // The check at start stays quiet unless it finds something; "Check now" always answers.
+                    updateNote = when {
+                        found != null || announce -> ""
+                        result.isFailure -> "The project page did not answer. It has no release yet, is still private, or the phone is offline."
+                        else -> "Tessura $version is the newest."
+                    }
+                )
+            }
+            if (found != null && announce) say("Tessura ${found.version} is out. See Settings.")
+        }
+    }
+
+    fun setUpdateCheck(on: Boolean) {
+        store.updateCheck = on
+        if (!on) _state.update { it.copy(update = null, updateNote = "") }
+        publish()
     }
 
     // ------------------------------------------------------------------ building what the screen shows
@@ -276,7 +348,9 @@ class TessuraCore private constructor(private val app: Context) {
                     sounds = store.sounds,
                     notify = NotifyKind.entries.associateWith { k -> store.notifyEnabled(k) },
                     saveTo = downloadDir.absolutePath.substringAfter("/storage/emulated/0/"),
-                    freeBytes = downloadDir.usableSpace
+                    freeBytes = downloadDir.usableSpace,
+                    updateCheck = store.updateCheck,
+                    version = version
                 )
             )
         }
@@ -399,7 +473,7 @@ class TessuraCore private constructor(private val app: Context) {
     suspend fun sizeOf(url: String): Long = engine.sizeOf(url)
 
     /** Add everything from the Add links sheet. Returns at once; each download appears right away. */
-    fun addLinks(items: List<AddItem>, queueId: String, sendWhenDone: Boolean) {
+    fun addLinks(items: List<AddItem>, queueId: String, sendWhenDone: Boolean) = act {
         val options = DownloadOptions(
             parallelConnections = store.connections,
             speedLimitBytesPerSec = store.speedLimitMb * 1024L * 1024L,
@@ -423,14 +497,14 @@ class TessuraCore private constructor(private val app: Context) {
     }
 
     /** Take back the last add: off the list, and whatever was already downloaded is deleted. */
-    fun undoAdd() {
+    fun undoAdd() = act {
         engine.removeOrDeleteTasks(lastAdded, deleteLocalFile = true)
         lastAdded = emptyList()
         clearSnack()
     }
 
     /** Pause whatever this entry is doing: downloading, or sending to the PC. */
-    fun pause(key: String) {
+    fun pause(key: String) = act {
         val send = sends[key]
         if (send != null && tasksOf(key).all { it.status == DownloadStatus.COMPLETED }) {
             stopSending(key)
@@ -441,7 +515,7 @@ class TessuraCore private constructor(private val app: Context) {
     }
 
     /** Continue, or try again: the download if it is not finished, otherwise the transfer. */
-    fun resume(key: String) {
+    fun resume(key: String) = act {
         val tasks = tasksOf(key)
         if (tasks.any { it.status != DownloadStatus.COMPLETED }) {
             tasks.filter { it.status != DownloadStatus.COMPLETED && it.status != DownloadStatus.LINK_EXPIRED }.forEach { engine.resume(it.taskId) }
@@ -452,16 +526,16 @@ class TessuraCore private constructor(private val app: Context) {
     }
 
     /** A fresh link for an expired file: matched by file name, else the first expired one. */
-    fun refreshLink(key: String, newUrl: String) {
-        val url = LinkParser.extractUrls(newUrl).firstOrNull() ?: return say("That is not a link.")
+    fun refreshLink(key: String, newUrl: String) = act {
+        val url = LinkParser.extractUrls(newUrl).firstOrNull() ?: return@act say("That is not a link.")
         val expired = tasksOf(key).filter { it.status == DownloadStatus.LINK_EXPIRED || it.status == DownloadStatus.FAILED }
         val target = expired.firstOrNull { it.fileName.equals(LinkParser.fileNameOf(url), ignoreCase = true) } ?: expired.firstOrNull()
-        if (target == null) return say("Nothing here is waiting for a link.")
+        if (target == null) return@act say("Nothing here is waiting for a link.")
         engine.refreshDownloadLinkAndResume(target.taskId, url) { err -> say(err) }
     }
 
     /** Take entries off the list. With [deleteFiles], also delete them from the phone. */
-    fun remove(keys: Collection<String>, deleteFiles: Boolean) {
+    fun remove(keys: Collection<String>, deleteFiles: Boolean) = act {
         for (key in keys) {
             stopSending(key)
             sends.remove(key)
@@ -473,16 +547,16 @@ class TessuraCore private constructor(private val app: Context) {
         publish()
     }
 
-    fun setPassword(key: String, password: String) {
+    fun setPassword(key: String, password: String) = act {
         engine.updatePcRuleForTasks(tasksOf(key).map { it.taskId }) { it.copy(archivePassword = password.ifBlank { null }) }
     }
 
-    fun setSendWhenDone(key: String, on: Boolean) {
+    fun setSendWhenDone(key: String, on: Boolean) = act {
         engine.updatePcRuleForTasks(tasksOf(key).map { it.taskId }) { it.copy(selectedForPc = on) }
     }
 
     /** Point one entry at a PC. Mid-transfer, it starts over on the new PC. */
-    fun setPcFor(key: String, pcId: String) {
+    fun setPcFor(key: String, pcId: String) = act {
         engine.updatePcRuleForTasks(tasksOf(key).map { it.taskId }) { it.copy(pcId = pcId) }
         if (sends[key]?.stage?.sending == true) {
             store.setBatchId(key, null)
@@ -491,7 +565,7 @@ class TessuraCore private constructor(private val app: Context) {
         }
     }
 
-    fun moveToQueue(keys: Collection<String>, queueId: String) {
+    fun moveToQueue(keys: Collection<String>, queueId: String) = act {
         engine.setQueue(keys.flatMap { tasksOf(it) }.map { it.taskId }, queueId)
         say("Moved to ${queues.firstOrNull { it.id == queueId }?.name ?: "the queue"}")
     }
@@ -500,16 +574,20 @@ class TessuraCore private constructor(private val app: Context) {
 
     /** Add a queue, or save changes to one. */
     fun saveQueue(queue: QueueConfig) {
+        // The list itself changes at once, so the screen editing a queue never sees it missing.
         val old = queues.firstOrNull { it.id == queue.id }
         queues = if (old == null) queues + queue else queues.map { if (it.id == queue.id) queue else it }
-        store.saveQueues(queues)
-        if (old != null && old.sendWhenDone != queue.sendWhenDone) {
-            val waiting = engine.snapshotTasks().filter { queueOf(it).id == queue.id && it.status != DownloadStatus.COMPLETED }
-            engine.updatePcRuleForTasks(waiting.map { it.taskId }) { it.copy(selectedForPc = queue.sendWhenDone) }
-        }
-        engine.pump()
-        armAlarm()
         publish()
+        act {
+            store.saveQueues(queues)
+            if (old != null && old.sendWhenDone != queue.sendWhenDone) {
+                val waiting = engine.snapshotTasks().filter { queueOf(it).id == queue.id && it.status != DownloadStatus.COMPLETED }
+                engine.updatePcRuleForTasks(waiting.map { it.taskId }) { it.copy(selectedForPc = queue.sendWhenDone) }
+            }
+            engine.pump()
+            armAlarm()
+            publish()
+        }
     }
 
     fun newQueue(): String {
@@ -519,8 +597,8 @@ class TessuraCore private constructor(private val app: Context) {
     }
 
     /** Its downloads move to the main queue. */
-    fun deleteQueue(id: String) {
-        if (id == QueueConfig.MAIN_ID) return
+    fun deleteQueue(id: String) = act {
+        if (id == QueueConfig.MAIN_ID) return@act
         queues = queues.filter { it.id != id }
         store.saveQueues(queues)
         forced.remove(id)
@@ -530,7 +608,7 @@ class TessuraCore private constructor(private val app: Context) {
     }
 
     /** Run a queue now regardless of its schedule, or hold it until started again. */
-    fun forceQueue(id: String, run: Boolean) {
+    fun forceQueue(id: String, run: Boolean) = act {
         forced[id] = run
         engine.pump()
         publish()
@@ -540,9 +618,9 @@ class TessuraCore private constructor(private val app: Context) {
 
     fun sendAll(keys: Collection<String>) = keys.forEach { send(it) }
 
-    fun send(key: String) {
-        if (sendJobs[key]?.isActive == true) return
-        if (tasksOf(key).any { it.status != DownloadStatus.COMPLETED }) return
+    fun send(key: String) = act {
+        if (sendJobs[key]?.isActive == true) return@act
+        if (tasksOf(key).any { it.status != DownloadStatus.COMPLETED }) return@act
         onPc.remove(key)
         store.setOnPc(key, null)
         sends[key] = (sends[key] ?: SendUi(Stage.SEND_QUEUED)).copy(stage = Stage.SEND_QUEUED, detail = "")
@@ -699,7 +777,7 @@ class TessuraCore private constructor(private val app: Context) {
     }
 
     /** Cancel a transfer. Nothing on the phone is touched; what reached the PC is removed if asked. */
-    fun cancelSend(key: String, removeFromPc: Boolean) {
+    fun cancelSend(key: String, removeFromPc: Boolean) = act {
         val pc = tasksOf(key).firstOrNull()?.let { pcOf(it.pcRule) }
         val batchId = store.batchId(key)
         val names = tasksOf(key).map { it.fileName }
@@ -712,9 +790,9 @@ class TessuraCore private constructor(private val app: Context) {
         publish()
     }
 
-    fun submitPassword(key: String, password: String) {
-        if (password.isBlank()) return
-        setPassword(key, password)
+    fun submitPassword(key: String, password: String) = act {
+        if (password.isBlank()) return@act
+        engine.updatePcRuleForTasks(tasksOf(key).map { it.taskId }) { it.copy(archivePassword = password) }
         pendingExtract[key] = password
         stopSending(key)
         send(key)
@@ -778,7 +856,7 @@ class TessuraCore private constructor(private val app: Context) {
     fun setAutoExtract(v: Boolean) { store.autoExtract = v; publish() }
     fun setConnections(v: Int) { store.connections = v; publish() }
     fun setSpeedLimitMb(v: Int) { store.speedLimitMb = v; publish() }
-    fun setWifiOnly(v: Boolean) { store.wifiOnly = v; engine.pump(); publish() }
+    fun setWifiOnly(v: Boolean) = act { store.wifiOnly = v; engine.pump(); publish() }
     fun setSounds(v: Boolean) { store.sounds = v; if (v) sounds.play(ok = true, force = true); publish() }
     fun setNotify(kind: NotifyKind, v: Boolean) { store.setNotifyKind(kind, v); publish() }
 
@@ -819,6 +897,10 @@ class TessuraCore private constructor(private val app: Context) {
         private const val RETRY_MS = 5000L
         private const val SPACE_RETRY_MS = 60_000L
         private const val RESEND_MS = 3000L
+
+        const val REPO = "Vuks1n/tessura"
+        const val REPO_URL = "https://github.com/Vuks1n/tessura"
+        const val MADE_BY = "Vuks1n"
 
         @Volatile private var instance: TessuraCore? = null
 

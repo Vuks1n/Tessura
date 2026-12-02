@@ -120,6 +120,7 @@ function mockBatches(kind) {
 }
 
 let mockLowSpace = false;
+let mockUpdateCheck = true;
 function mock(cmd) {
   const kind = new URLSearchParams(location.search).get('state') || 'corrupt';
   const wait = (v, ms = 500) => new Promise((r) => setTimeout(() => r(v), ms));
@@ -144,6 +145,8 @@ function mock(cmd) {
         ],
         notify: { on: true, extracted: true, failed: true, password: true, stopped: true, part: false, phone: false, away: true },
         low_space: mockLowSpace, free_space_bytes: 11.4 * 1024 ** 3,
+        update: kind === 'update' && mockUpdateCheck ? { version: '2.1.0', url: 'https://github.com/Vuks1n/tessura/releases/latest' } : null,
+        update_check: mockUpdateCheck, repo_url: 'https://github.com/Vuks1n/tessura', made_by: 'Vuks1n',
         staging_dir: 'C:\\Users\\you\\Downloads\\Tessura\\Staging',
         extract_dir: 'C:\\Users\\you\\Downloads\\Tessura\\Extracted',
         tools: { seven_zip: 'C:\\Program Files\\7-Zip\\7z.exe', unrar: null, adb: 'C:\\Tessura\\tools\\adb.exe', dir: 'C:\\Tessura\\tools' },
@@ -166,6 +169,8 @@ function mock(cmd) {
         { tone: 'warn', title: 'Connection dropped on <strong>roblox.zip.002</strong>', sub: 'The phone can resume where it left off' },
       ], 100);
     case 'set_low_space': mockLowSpace = !mockLowSpace; return wait(true, 50);
+    case 'set_update_check': mockUpdateCheck = !mockUpdateCheck; return wait(true, 50);
+    case 'check_update_now': return wait(kind === 'update' ? { version: '2.1.0', url: 'https://github.com/Vuks1n/tessura/releases/latest' } : null, 600);
     case 'extract': return wait('b-elden');
     case 'resend_corrupt': return wait(['eldenringpart05.rar']);
     case 'new_pair_key': return wait({ host: '192.168.1.42', port: 54820, pc_name: 'DESKTOP-TESSURA', token: 'f00dfeed0e7b4d319c28e501f6301234' });

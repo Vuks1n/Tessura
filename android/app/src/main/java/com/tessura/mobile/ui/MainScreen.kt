@@ -17,6 +17,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,6 +37,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -62,6 +65,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -110,17 +114,24 @@ import com.tessura.mobile.ui.theme.TextSecondary
 import com.tessura.mobile.ui.theme.Type
 import com.tessura.mobile.ui.theme.Warn
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private enum class Panel { NONE, ADD, FOLDERS, DETAIL, MOVE }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TessuraMainScreen(sharedText: String?) {
+    // (the pager that lets you swipe between sections is still marked experimental in this Compose version)
     val context = LocalContext.current
     val core = remember { TessuraCore.get(context) }
     val state by core.state.collectAsState()
 
-    var tab by rememberSaveable { mutableStateOf(0) }            // 0 Downloads, 1 PCs, 2 Settings
+    // The three sections sit side by side: swipe between them, or tap the bar. 0 Downloads, 1 PCs, 2 Settings
+    val pager = rememberPagerState(initialPage = 0) { 3 }
+    val scope = rememberCoroutineScope()
+    val tab = pager.currentPage
+    val goTo: (Int) -> Unit = { page -> scope.launch { pager.animateScrollToPage(page) } }
     var queueId by rememberSaveable { mutableStateOf<String?>(null) } // the queue being edited, if any
     var panel by remember { mutableStateOf(Panel.NONE) }
     var detailKey by remember { mutableStateOf<String?>(null) }
@@ -161,15 +172,16 @@ fun TessuraMainScreen(sharedText: String?) {
             picking -> { picking = false; picked = emptySet() }
             searching -> { searching = false; query = "" }
             queueId != null -> queueId = null
-            else -> tab = 0
+            else -> goTo(0)
         }
     }
 
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to InkTop, 0.44f to Ink, 1f to Ink))) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                val page = if (queueId != null && tab == 0) 3 else tab
-                Crossfade(page, animationSpec = tween(200, easing = EaseOut), label = "page") { shown ->
+                if (queueId != null) {
+                    QueuePage(state, core, queueId.orEmpty(), onBack = { queueId = null })
+                } else HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), userScrollEnabled = !picking && !searching) { shown ->
                     when (shown) {
                         0 -> DownloadsPage(
                             state = state, filter = filter, onFilter = { filter = it }, kind = kind, onClearKind = { kind = null },
@@ -185,8 +197,7 @@ fun TessuraMainScreen(sharedText: String?) {
                             onPause = { core.pause(it) }, onResume = { core.resume(it) }, onSend = { core.send(it) }
                         )
                         1 -> PcsPage(state, core, onScan = scanQr)
-                        2 -> SettingsPage(state, core)
-                        else -> QueuePage(state, core, queueId.orEmpty(), onBack = { queueId = null })
+                        else -> SettingsPage(state, core)
                     }
                 }
                 AddButton(
@@ -200,12 +211,12 @@ fun TessuraMainScreen(sharedText: String?) {
                 val sendable = state.items.filter { it.key in picked && it.stage == Stage.ON_PHONE }.map { it.key }
                 PickBar(
                     count = sendable.size, any = picked.isNotEmpty(),
-                    onSend = { core.sendAll(sendable); picking = false; picked = emptySet(); tab = 1 },
+                    onSend = { core.sendAll(sendable); picking = false; picked = emptySet(); goTo(1) },
                     onQueue = { moveKeys = picked.toList(); panel = Panel.MOVE },
                     onDelete = { deleteKeys = picked.toList() }
                 )
             } else {
-                BottomBar(tab) { tab = it; queueId = null }
+                BottomBar(position = { pager.currentPage + pager.currentPageOffsetFraction }, selected = tab) { goTo(it); queueId = null }
             }
         }
 
@@ -216,8 +227,8 @@ fun TessuraMainScreen(sharedText: String?) {
             FoldersSheet(
                 state, kind,
                 onKind = { kind = it; panel = Panel.NONE },
-                onQueue = { queueId = it; tab = 0; panel = Panel.NONE },
-                onNew = { queueId = core.newQueue(); tab = 0; panel = Panel.NONE }
+                onQueue = { queueId = it; panel = Panel.NONE },
+                onNew = { queueId = core.newQueue(); panel = Panel.NONE }
             )
         }
         // Keep showing the entry while the sheet slides away, even after it left the list.
@@ -505,7 +516,7 @@ private fun StateMark(icon: ImageVector, tint: Color) {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun BottomBar(tab: Int, onTab: (Int) -> Unit) {
+private fun BottomBar(position: () -> Float, selected: Int, onTab: (Int) -> Unit) {
     val entries = listOf(
         Icons.Outlined.FileDownload to "Downloads",
         Icons.Outlined.Computer to "PCs",
@@ -515,11 +526,10 @@ private fun BottomBar(tab: Int, onTab: (Int) -> Unit) {
         Modifier.fillMaxWidth().height(64.dp).background(Bar)
             .drawBehind { drawLine(Line, Offset.Zero, Offset(size.width, 0f), 1.dp.toPx()) }
     ) {
-        val slot = maxWidth / entries.size
-        val x by animateDpAsState(slot * tab + slot / 2 - 20.dp, tween(400, easing = EaseMove), label = "nav-line")
+        val slotPx = constraints.maxWidth.toFloat() / entries.size
         Row(Modifier.fillMaxSize()) {
             entries.forEachIndexed { i, (icon, label) ->
-                val color = if (i == tab) TextPrimary else TextMuted
+                val color = if (i == selected) TextPrimary else TextMuted
                 Column(
                     Modifier.weight(1f).fillMaxSize().clickable(role = Role.Tab) { onTab(i) },
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -530,7 +540,8 @@ private fun BottomBar(tab: Int, onTab: (Int) -> Unit) {
                 }
             }
         }
-        Box(Modifier.offset(x = x).width(40.dp).height(2.dp).background(TextPrimary))
+        // the line follows your finger while you swipe between sections
+        Box(Modifier.offset { IntOffset((slotPx * position() + slotPx / 2 - 20.dp.toPx()).roundToInt(), 0) }.width(40.dp).height(2.dp).background(TextPrimary))
     }
 }
 

@@ -72,6 +72,8 @@ const VOL: &str = r#"[^\s"'\\/]+\.(?:rar|zip|7z|r\d{2,4}|z\d{2,4}|\d{3,5})"#;
 static RE_PASSWORD: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
         r"(?i)Wrong password",
+        r"(?i)Incorrect password",
+        r"(?i)password is incorrect",
         r"(?i)Checksum error in the encrypted file.*?\(wrong password\s*\?\)",
         r"(?i)Enter password",
         r"(?i)Cannot open encrypted archive\. Wrong password",
@@ -240,6 +242,15 @@ pub(crate) fn hidden_command(program: &Path) -> Command {
 }
 
 pub type LogFn<'a> = &'a (dyn Fn(&str) + Send + Sync);
+
+/// One line of extractor output as a person would see it in a console: UnRAR redraws its
+/// percentage by printing backspaces, which otherwise show up as boxes in the app.
+fn clean_line(raw: &str) -> String {
+    // A redraw is a run of backspaces with the counter ("99%") right before or after it.
+    static REDRAW: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\x08+\s*\d{1,3}%|\s*\d{1,3}%\x08+|\x08+").unwrap());
+    REDRAW.replace_all(raw, "").chars().filter(|c| !c.is_control()).collect::<String>().trim_end().to_string()
+}
 
 pub struct ArchiveExtractor {
     tools_dir: Option<PathBuf>,
@@ -416,7 +427,9 @@ impl ArchiveExtractor {
         if code == 0 {
             return ExtractionOutcome::ok(output_dir, combined);
         }
-        if is_password_error(&combined) {
+        // UnRAR leaves with code 11 for a missing or wrong password, whatever it printed.
+        let unrar = program.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("unrar"));
+        if is_password_error(&combined) || (unrar && code == 11) {
             return ExtractionOutcome::password(
                 had_password,
                 "This archive is encrypted. The password is missing or wrong.",
@@ -456,7 +469,7 @@ impl ArchiveExtractor {
         std::thread::scope(|s| {
             fn pump<R: Read>(r: R, lines: &Mutex<Vec<String>>, on_log: LogFn) {
                 for chunk in BufReader::new(r).split(b'\n').map_while(Result::ok) {
-                    let line = String::from_utf8_lossy(&chunk).trim_end_matches('\r').to_string();
+                    let line = clean_line(&String::from_utf8_lossy(&chunk));
                     on_log(&line);
                     lines.lock().unwrap().push(line);
                 }
@@ -943,7 +956,49 @@ Checksum error in the encrypted file roblox\world.bin. Corrupt file or wrong pas
     #[test]
     fn password_errors() {
         assert!(is_password_error("ERROR: Wrong password : secret.bin"));
+        assert!(is_password_error(r"Incorrect password for MAS.3.14\Soft98.iR.url"));
+        assert!(is_password_error("The specified password is incorrect."));
         assert!(!is_password_error("Everything is Ok"));
+    }
+
+    #[test]
+    fn progress_redraws_are_removed_from_log_lines() {
+        assert_eq!(clean_line("Skipping MAS.3.14/Activator_AIO.cmd    \u{8}\u{8}\u{8}\u{8} 99%\u{8}\u{8}\u{8}\u{8}\u{8}"), r"Skipping MAS.3.14/Activator_AIO.cmd");
+        assert_eq!(clean_line("Extracting  game/data.bin   \u{8}\u{8}\u{8}\u{8} 42%\r"), r"Extracting  game/data.bin");
+        assert_eq!(clean_line("Extracting  game/data.bin                OK "), r"Extracting  game/data.bin                OK");
+        assert_eq!(clean_line("Total errors: 2"), "Total errors: 2");
+    }
+
+    /// Needs WinRAR installed; skipped otherwise.
+    #[test]
+    fn a_password_protected_rar_asks_for_its_password_instead_of_failing() {
+        let rar = Path::new(r"C:\Program Files\WinRAR\Rar.exe");
+        if !rar.is_file() || discover_extractors(None).unrar.is_none() {
+            eprintln!("skipped: WinRAR is not installed");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("Activator.cmd"), noise(300_000)).unwrap();
+        fs::write(tmp.path().join("Readme.url"), b"[InternetShortcut]").unwrap();
+        let made = Command::new(rar)
+            .args(["a", "-m0", "-ep", "-idq", "-psekiro-pass"])
+            .arg(tmp.path().join("MAS.rar"))
+            .arg(tmp.path().join("Activator.cmd"))
+            .arg(tmp.path().join("Readme.url"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let x = ArchiveExtractor::new(None);
+        let names = vec!["MAS.rar".to_string()];
+        let out = tmp.path().join("out");
+
+        let none = x.extract_batch(tmp.path(), &out, &names, None, false, &|_| {});
+        assert_eq!(none.status, "PASSWORD_REQUIRED", "{} / {}", none.error_detail, none.raw_output);
+        let wrong = x.extract_batch(tmp.path(), &out, &names, Some("subnautica-pass"), false, &|_| {});
+        assert_eq!(wrong.status, "WRONG_PASSWORD", "{} / {}", wrong.error_detail, wrong.raw_output);
+        let right = x.extract_batch(tmp.path(), &out, &names, Some("sekiro-pass"), false, &|_| {});
+        assert!(right.success, "{} / {}", right.error_detail, right.raw_output);
+        assert!(out.join("Activator.cmd").is_file());
     }
 
     // ---- low space mode ---------------------------------------------------

@@ -129,7 +129,28 @@ button:disabled { cursor: default; }
   border-color: rgba(255,255,255,0.22);
   box-shadow: 0 1px 0 rgba(255,255,255,0.06) inset, 0 6px 18px -8px rgba(0,0,0,0.8);
 }
-.titlebar-end { display: flex; justify-content: flex-end; align-items: center; gap: 14px; }
+.titlebar-end { position: relative; display: flex; justify-content: flex-end; align-items: center; gap: 14px; }
+/* two or more phones to choose between: the pill opens a list */
+.status[data-menu]::after {
+  content: ""; width: 6px; height: 6px; margin: -3px 2px 0 2px;
+  border-right: 1.5px solid var(--text-2); border-bottom: 1.5px solid var(--text-2); transform: rotate(45deg);
+}
+.phone-menu {
+  position: absolute; top: calc(100% + 8px); right: 104px; z-index: 30;
+  min-width: 270px; padding: 6px; border-radius: var(--r-card);
+  background: var(--surface); border: 1px solid var(--line-strong);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+.phone-menu button {
+  display: grid; width: 100%; gap: 1px; padding: 8px 10px; border: 0; border-radius: 9px;
+  background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.phone-menu button:hover:not(:disabled) { background: var(--surface-2); }
+.phone-menu button[aria-checked="true"] { background: var(--surface-3); }
+.phone-menu button:disabled { color: var(--text-3); cursor: default; }
+.phone-menu small { color: var(--text-2); font-size: 12px; }
+.phone-menu button:disabled small { color: var(--text-3); }
+.footer-update { color: var(--warn); }
 .status { display: inline-flex; align-items: center; gap: 8px; color: var(--text); }
 .status .dot {
   width: 7px; height: 7px; border-radius: 50%;

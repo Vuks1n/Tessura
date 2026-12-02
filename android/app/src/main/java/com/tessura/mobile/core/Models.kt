@@ -1,5 +1,6 @@
 package com.tessura.mobile.core
 
+import androidx.compose.runtime.Immutable
 import com.tessura.mobile.data.NotifyKind
 import com.tessura.mobile.engine.DownloadStatus
 import com.tessura.mobile.engine.FileKind
@@ -23,6 +24,7 @@ enum class Stage {
     val active: Boolean get() = this != ON_PHONE && this != ON_PC
 }
 
+@Immutable
 data class PartUi(
     val id: String,
     val name: String,
@@ -34,6 +36,7 @@ data class PartUi(
 )
 
 /** A transfer to the PC in progress. */
+@Immutable
 data class SendUi(
     val stage: Stage,
     val verified: Set<String> = emptySet(),
@@ -46,6 +49,7 @@ data class SendUi(
 )
 
 /** One row in the list: a single file, or every part of one archive. */
+@Immutable
 data class ItemUi(
     val key: String,
     val name: String,
@@ -76,8 +80,10 @@ data class ItemUi(
     val secondsLeft: Long get() = if (speed <= 0) -1 else (totalBytes - downloadedBytes).coerceAtLeast(0) / speed
 }
 
+@Immutable
 data class PcUi(val config: PcPairingConfig, val online: Boolean)
 
+@Immutable
 data class QueueUi(
     val config: QueueConfig,
     /** Downloads in it that are not finished yet. */
@@ -87,7 +93,14 @@ data class QueueUi(
     val note: String
 )
 
+/** A newer release found on GitHub: its version, and the link to get it. */
+@Immutable
+data class UpdateUi(val version: String, val url: String)
+
+@Immutable
 data class SettingsUi(
+    val updateCheck: Boolean = true,
+    val version: String = "",
     val connections: Int = 8,
     val speedLimitMb: Int = 0,
     val wifiOnly: Boolean = false,
@@ -100,9 +113,14 @@ data class SettingsUi(
 )
 
 /** A short message at the bottom of the screen. [undo] offers to take back the last add. */
+@Immutable
 data class Snack(val id: Long, val text: String, val undo: Boolean = false)
 
+@Immutable
 data class AppState(
+    val update: UpdateUi? = null,
+    /** What the last look for an update found, in words. */
+    val updateNote: String = "",
     val items: List<ItemUi> = emptyList(),
     val pcs: List<PcUi> = emptyList(),
     val defaultPcId: String = PcPairingConfig.USB_ID,
@@ -136,3 +154,17 @@ fun fmtDuration(seconds: Long): String = when {
 fun fmtClock(minutes: Int): String = String.format(java.util.Locale.US, "%02d:%02d", (minutes / 60) % 24, minutes % 60)
 
 fun percent(done: Long, total: Long): Int = if (total <= 0) 0 else (done * 100 / total).toInt().coerceIn(0, 100)
+
+/** Is [candidate] a later version than [current]? "2.10.1" beats "2.9"; a leading "v" is ignored. */
+fun isNewer(candidate: String, current: String): Boolean {
+    fun parse(v: String): List<Int> =
+        v.trim().trimStart('v', 'V').substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+    val a = parse(candidate)
+    val b = parse(current)
+    for (i in 0 until maxOf(a.size, b.size)) {
+        val x = a.getOrElse(i) { 0 }
+        val y = b.getOrElse(i) { 0 }
+        if (x != y) return x > y
+    }
+    return false
+}

@@ -1,5 +1,7 @@
 # Tessura PC 2.0 (Rust)
 
+![Tessura: from your phone to your PC](docs/cover.png)
+
 Rewrite of the Tessura Windows companion from Python/Tkinter to **Rust + Tauri 2**.
 It receives multi-part archives from the Tessura Android app over USB or Wi-Fi,
 checks every part's SHA-256, extracts the set, and pinpoints the exact broken volume
@@ -97,3 +99,5 @@ The installer is per-user (no administrator prompt) and has these check marks:
 
 The app icon and the installer pictures come from `installer/art/source.png`
 (`installer/art/make.ps1` crops it, then `cargo tauri icon` makes every size).
+
+Made by Vuks1n. The cover picture is drawn by `installer/art/cover.ps1`.

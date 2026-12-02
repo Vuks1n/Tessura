@@ -403,7 +403,7 @@ val TileOnPc = Ok
 @Composable
 fun Sheet(visible: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     BackHandler(enabled = visible, onBack = onDismiss)
-    AnimatedVisibility(visible, enter = fadeIn(tween(250)), exit = fadeOut(tween(250))) {
+    AnimatedVisibility(visible, enter = fadeIn(tween(200)), exit = fadeOut(tween(150))) {
         Box(
             Modifier
                 .fillMaxSize()
@@ -413,8 +413,8 @@ fun Sheet(visible: Boolean, onDismiss: () -> Unit, content: @Composable ColumnSc
     }
     AnimatedVisibility(
         visible,
-        enter = slideInVertically(tween(450, easing = EaseDrawer)) { it },
-        exit = slideOutVertically(tween(250, easing = EaseOut)) { it }
+        enter = slideInVertically(tween(300, easing = EaseDrawer)) { it },
+        exit = slideOutVertically(tween(200, easing = EaseOut)) { it }
     ) {
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             Column(

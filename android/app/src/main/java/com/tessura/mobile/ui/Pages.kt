@@ -1,6 +1,9 @@
 package com.tessura.mobile.ui
 
 import android.app.TimePickerDialog
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -64,6 +67,7 @@ import com.tessura.mobile.ui.theme.TextMuted
 import com.tessura.mobile.ui.theme.TextPrimary
 import com.tessura.mobile.ui.theme.TextSecondary
 import com.tessura.mobile.ui.theme.Type
+import kotlinx.coroutines.delay
 
 // ---------------------------------------------------------------------------
 // PCs
@@ -165,6 +169,7 @@ private val speedSteps = listOf(0, 1, 2, 5, 10, 20)
 @Composable
 fun SettingsPage(state: AppState, core: TessuraCore) {
     val s = state.settings
+    val context = LocalContext.current
     val main = state.queues.firstOrNull { it.config.id == QueueConfig.MAIN_ID }?.config ?: QueueConfig.Main
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 32.dp)) {
         Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -205,6 +210,32 @@ fun SettingsPage(state: AppState, core: TessuraCore) {
         SettingRow("Play sounds", "A soft glass tap when a file lands on the PC or fails") {
             Toggle(s.sounds, { core.setSounds(it) }, "Play sounds")
         }
+
+        GroupTitle("Tessura")
+        val update = state.update
+        if (update != null) {
+            SettingRow("Tessura ${update.version} is out", "You have ${s.version}", first = true) {
+                GlassButton({ openLink(context, update.url) }, primary = true) { Text("Get it") }
+            }
+        }
+        SettingRow(
+            "Look for updates",
+            if (s.updateCheck) "Checks GitHub when the app starts and tells you. Nothing installs by itself." else "Off: no checking, and no update notice",
+            first = update == null
+        ) {
+            Toggle(s.updateCheck, { core.setUpdateCheck(it) }, "Look for updates")
+        }
+        SettingRow("Check now", state.updateNote, onClick = { core.checkForUpdate() })
+        SettingRow("Version", s.version)
+        SettingRow("Made by", TessuraCore.MADE_BY)
+        SettingRow("Project page", TessuraCore.REPO_URL.removePrefix("https://"), onClick = { openLink(context, TessuraCore.REPO_URL) })
+    }
+}
+
+/** Open a web page in the phone's browser. */
+private fun openLink(context: Context, url: String) {
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }
 
@@ -219,7 +250,11 @@ private val dayNames = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Fri
 fun QueuePage(state: AppState, core: TessuraCore, id: String, onBack: () -> Unit) {
     val queue = state.queues.firstOrNull { it.config.id == id }
     if (queue == null) {
-        LaunchedEffect(id) { onBack() }
+        // A queue made a moment ago arrives a beat later; only leave if it really is gone.
+        LaunchedEffect(id) {
+            delay(800)
+            onBack()
+        }
         return
     }
     val cfg = queue.config
