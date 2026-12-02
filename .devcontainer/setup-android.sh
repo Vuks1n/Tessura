@@ -6,7 +6,12 @@ set -euo pipefail
 SDK="${ANDROID_HOME:-$HOME/android-sdk}"
 if [ ! -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
   mkdir -p "$SDK/cmdline-tools"
-  curl -fsSL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+  # Google renames this file with each release; try the known builds, newest first.
+  for build in 13114758 11076708 10406996; do
+    curl -fsSL -o /tmp/cmdline-tools.zip \
+      "https://dl.google.com/android/repository/commandlinetools-linux-${build}_latest.zip" && break
+  done
+  [ -s /tmp/cmdline-tools.zip ] || { echo "Could not download the Android command-line tools from dl.google.com" >&2; exit 1; }
   unzip -q -o /tmp/cmdline-tools.zip -d "$SDK/cmdline-tools"
   rm -rf "$SDK/cmdline-tools/latest"
   mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
