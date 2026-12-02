@@ -607,6 +607,13 @@ class TessuraCore private constructor(private val app: Context) {
                     lostNotified = true
                 }
                 delay(RETRY_MS)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Anything unexpected (a PC answering with something that is not JSON, a bad
+                // address) ends this transfer with a message instead of taking the app down.
+                updateSend(key) { it.copy(stage = Stage.ERROR, speedBps = 0, detail = e.message ?: "The transfer stopped unexpectedly.") }
+                return
             }
         }
     }

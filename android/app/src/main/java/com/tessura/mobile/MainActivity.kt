@@ -19,7 +19,8 @@ class MainActivity : ComponentActivity() {
         // Match the bars to the app: deep blue at the top, the bottom bar's colour below.
         window.statusBarColor = 0xFF06142A.toInt()
         window.navigationBarColor = 0xFF080A11.toInt()
-        shared = sharedTextOf(intent)
+        // Only on a fresh start: after a rotation the same intent must not open the Add sheet again.
+        if (savedInstanceState == null) shared = sharedTextOf(intent)
         setContent {
             TessuraTheme {
                 TessuraMainScreen(sharedText = shared)
@@ -33,5 +34,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sharedTextOf(intent: Intent?): String? =
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") intent.getStringExtra(Intent.EXTRA_TEXT) else null
+        if (intent != null && intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            intent.getStringExtra(Intent.EXTRA_TEXT)
+        } else {
+            null
+        }
 }
