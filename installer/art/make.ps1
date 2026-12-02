@@ -1,4 +1,4 @@
-# Turns the square logo render into: a 1024 px app icon with rounded, see-through corners,
+# Turns the square logo render into: a 1024 px app icon that is just the glass tile,
 # and the two bitmaps the installer shows (side picture and header).
 param([string]$Dir)
 Add-Type -AssemblyName System.Drawing
@@ -11,17 +11,24 @@ function New-Canvas([int]$w, [int]$h) {
   return @($bmp, $g)
 }
 
-# --- app icon: crop to the tile and its glow, round the corners -----------------------------
-$crop = New-Object System.Drawing.Rectangle(296, 292, 660, 660)   # tile is roughly 390..862 px
+# --- app icon: only the glass tile, nothing around it ---------------------------------------
+# Measured in source.png: the tile's outer edge runs x 390..863, y 391..851, corner radius 53.
+# Everything outside that rounded shape (the dark backdrop and its glow) becomes see-through.
+$tx = 390.5; $ty = 391.5; $tw = 473.0; $th = 460.0; $tr = 53.0
 $size = 1024
+$scale = ($size * 0.94) / $tw                 # 3% clear space left and right
 $pair = New-Canvas $size $size; $icon = $pair[0]; $g = $pair[1]
-$r = [int]($size * 0.225); $d = $r * 2
+$g.TranslateTransform(($size - $tw * $scale) / 2, ($size - $th * $scale) / 2)
+$g.ScaleTransform($scale, $scale)
+$g.TranslateTransform(-$tx, -$ty)
+$d = $tr * 2
 $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-$path.AddArc(0, 0, $d, $d, 180, 90); $path.AddArc($size - $d, 0, $d, $d, 270, 90)
-$path.AddArc($size - $d, $size - $d, $d, $d, 0, 90); $path.AddArc(0, $size - $d, $d, $d, 90, 90); $path.CloseFigure()
-$g.SetClip($path)
-$g.DrawImage($src, (New-Object System.Drawing.Rectangle(0, 0, $size, $size)), $crop, 'Pixel')
-$g.Dispose(); $icon.Save((Join-Path $Dir 'icon-1024.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+$path.AddArc($tx, $ty, $d, $d, 180, 90); $path.AddArc($tx + $tw - $d, $ty, $d, $d, 270, 90)
+$path.AddArc($tx + $tw - $d, $ty + $th - $d, $d, $d, 0, 90); $path.AddArc($tx, $ty + $th - $d, $d, $d, 90, 90); $path.CloseFigure()
+# Filling the shape with the picture (rather than clipping) gives a smooth, anti-aliased edge.
+$brush = New-Object System.Drawing.TextureBrush($src)
+$g.FillPath($brush, $path)
+$brush.Dispose(); $g.Dispose(); $icon.Save((Join-Path $Dir 'icon-1024.png'), [System.Drawing.Imaging.ImageFormat]::Png)
 
 # --- installer side picture (164 x 314) and header (150 x 57), both 24-bit BMP ---------------
 function Save-Bmp($bmp, $name) {
