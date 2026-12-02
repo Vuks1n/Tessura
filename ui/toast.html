@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tessura</title>
+  <style>
+    @font-face { font-family: "Urbanist"; font-weight: 100 900; font-display: swap; src: url("fonts/urbanist-latin.woff2") format("woff2"); }
+    :root {
+      --line2: rgba(255,255,255,.15); --text: #eceef2; --t2: #a3a9b5; --t3: #7d8493;
+      --ok: #7fd3a8; --bad: #f19191; --warn: #e9be72; --tile: linear-gradient(180deg, #f4f6fb, #d8deeb);
+      --ease: cubic-bezier(.16,1,.3,1);
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: transparent; overflow: hidden; }
+    body { color: var(--text); font: 12.5px/1.4 "Urbanist", "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; user-select: none; }
+    button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; padding: 0; }
+    :focus-visible { outline: 2px solid rgba(222,228,255,.55); outline-offset: 2px; }
+    #stack { display: flex; flex-direction: column; gap: 8px; padding: 10px; }
+
+    .t { width: 280px; padding: 10px 12px 11px; border-radius: 14px; position: relative; overflow: hidden;
+      background: #0c0f16; border: 1px solid var(--line2); box-shadow: 0 10px 24px -10px rgba(0,0,0,.9);
+      animation: in 420ms var(--ease); }
+    .t.out { animation: out 260ms ease-in forwards; }
+    @keyframes in { from { opacity: 0; transform: translateX(24px); } }
+    @keyframes out { to { opacity: 0; transform: translateX(24px); } }
+    .t::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(70% 100% at 50% -40%, rgba(230,236,255,.10), transparent 70%); }
+    .top { display: flex; align-items: center; gap: 7px; font-size: 11px; color: var(--t3); position: relative; }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--t3); }
+    .dot[data-tone="ok"] { background: var(--ok); } .dot[data-tone="bad"] { background: var(--bad); } .dot[data-tone="warn"] { background: var(--warn); }
+    .close { margin-left: auto; width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; color: var(--t3); }
+    .close:hover { background: rgba(255,255,255,.08); color: var(--text); }
+    .close svg { width: 10px; height: 10px; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+    h4 { margin: 3px 0 0; font-size: 13.5px; font-weight: 400; color: var(--t2); position: relative; }
+    h4 strong { color: #fff; font-weight: 600; }
+    .sub { margin: 1px 0 0; font-size: 11.5px; color: var(--t3); position: relative; }
+    .tiles { display: flex; gap: 3px; margin-top: 7px; position: relative; }
+    .tiles i { width: 13px; height: 13px; border-radius: 4px; background: rgba(255,255,255,.12); }
+    .tiles i.f { background: var(--tile); }
+    .tiles i.x { background: repeating-linear-gradient(135deg, rgba(241,145,145,.12) 0 3px, rgba(241,145,145,.4) 3px 4px); border: 1px solid var(--bad); }
+    .acts { display: flex; gap: 6px; margin-top: 9px; position: relative; }
+    .acts button { height: 26px; padding: 0 11px; border-radius: 99px; border: 1px solid var(--line2); font-size: 11.5px; font-weight: 500; transition: background 160ms var(--ease); }
+    .acts button:hover { background: rgba(255,255,255,.07); }
+    .acts button.solid { background: #eef1f6; color: #0a0d14; border-color: transparent; }
+    .acts button.solid:hover { background: #fff; }
+    .life { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; background: rgba(255,255,255,.28); transform-origin: left; animation: life 6s linear forwards; }
+    .t:hover .life { animation-play-state: paused; }
+    @keyframes life { to { transform: scaleX(0); } }
+    @media (prefers-reduced-motion: reduce) { .t, .t.out { animation: none; } }
+  </style>
+  <script type="module" src="toast.js"></script>
+</head>
+<body><div id="stack" aria-live="polite"></div></body>
+</html>

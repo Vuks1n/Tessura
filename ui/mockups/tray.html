@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Tessura: tray popups</title>
+<style>
+@font-face { font-family: "Urbanist"; font-weight: 100 900; src: url("../fonts/urbanist-latin.woff2") format("woff2"); }
+:root {
+  --line: rgba(255,255,255,.08); --line2: rgba(255,255,255,.15);
+  --text: #eceef2; --t2: #a3a9b5; --t3: #7d8493; --ok: #7fd3a8; --bad: #f19191;
+  --tile: linear-gradient(180deg, #f4f6fb, #d8deeb);
+  --mono: "Cascadia Mono", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: #0b0d12; color: var(--text); font: 14px/1.5 "Urbanist", "Segoe UI", sans-serif; }
+.switch { position: sticky; top: 0; z-index: 9; display: flex; gap: 8px; align-items: center; padding: 12px 16px; background: #0b0d12; border-bottom: 1px solid var(--line); }
+.switch b { font-weight: 600; margin-right: 8px; white-space: nowrap; }
+.switch button { font: inherit; color: var(--t2); background: none; border: 1px solid var(--line2); border-radius: 99px; height: 30px; padding: 0 14px; cursor: pointer; white-space: nowrap; }
+.switch button[aria-pressed="true"] { color: #fff; background: #20242c; }
+.switch span { color: var(--t3); margin-left: auto; font-size: 12.5px; }
+
+/* a fake desktop corner so the popups are seen where they'll live */
+.desk { position: relative; height: 560px; margin: 20px auto; max-width: 900px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line);
+  background: radial-gradient(120% 90% at 30% 10%, #c9c6c2, #6c6864 55%, #232220); }
+.taskbar { position: absolute; left: 0; right: 0; bottom: 0; height: 40px; background: rgba(20,20,22,.92); display: flex; justify-content: flex-end; align-items: center; gap: 14px; padding: 0 14px; color: #ddd; font-size: 12px; }
+.taskbar .ti { width: 18px; height: 18px; border-radius: 5px; background: #05070d; border: 1px solid rgba(255,255,255,.35); position: relative; }
+.taskbar .ti::after { content: ""; position: absolute; left: 4px; right: 4px; bottom: 3px; height: 4px; border-radius: 1px; background: #eef1f6; }
+.taskbar .ti.on { outline: 2px solid rgba(255,255,255,.35); outline-offset: 3px; }
+.pop { position: absolute; right: 70px; bottom: 52px; color: var(--text); }
+.pop[hidden] { display: none; }
+
+.card { background: #0c0f16; border: 1px solid var(--line2); border-radius: 16px; overflow: hidden; position: relative;
+  box-shadow: 0 24px 60px -18px rgba(0,0,0,.85), 0 2px 8px rgba(0,0,0,.4); }
+.card::before { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(60% 90% at 50% -30%, rgba(230,236,255,.14), transparent 70%); }
+.btn { height: 30px; padding: 0 12px; border-radius: 99px; border: 1px solid var(--line2); color: var(--text); font-size: 12.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 7px; background: rgba(255,255,255,.02); }
+.btn.solid { background: #eef1f6; color: #0a0d14; border-color: transparent; }
+.ico { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
+.mono { font-family: var(--mono); font-size: 11.5px; }
+
+/* A: menu, restyled */
+.menu { width: 236px; padding: 6px; }
+.menu .who { display: flex; align-items: center; gap: 8px; padding: 9px 10px 10px; font-size: 12.5px; color: var(--t2); border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.menu .who b { color: var(--text); font-weight: 600; }
+.mi { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 9px; font-size: 13px; position: relative; }
+.mi.hover { background: rgba(255,255,255,.07); }
+.mi kbd { margin-left: auto; font-family: var(--mono); font-size: 10.5px; color: var(--t3); }
+.mi.quit { color: var(--t2); }
+.sep { height: 1px; background: var(--line); margin: 4px 6px; }
+
+/* B: status card */
+.status { width: 300px; padding: 14px; }
+.status .top { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; color: var(--t2); }
+.status .top b { color: var(--text); font-weight: 600; font-size: 14px; }
+.status h3 { margin: 12px 0 2px; font-size: 13px; font-weight: 500; color: var(--t2); }
+.status h2 { margin: 0; font-size: 19px; font-weight: 400; color: var(--t2); letter-spacing: -.01em; }
+.status h2 strong { color: #fff; font-weight: 600; }
+.tiles { display: flex; gap: 6px; margin: 12px 0 6px; }
+.tiles i { width: 34px; height: 34px; border-radius: 8px; border: 1px solid var(--line2); background: rgba(255,255,255,.03); position: relative; overflow: hidden; }
+.tiles i::after { content: ""; position: absolute; inset: auto 0 0 0; height: var(--f, 0%); background: var(--tile); }
+.tiles i.x { border-color: var(--bad); background: repeating-linear-gradient(135deg, rgba(241,145,145,.08) 0 5px, rgba(241,145,145,.2) 5px 6px); }
+.status .meta { display: flex; gap: 14px; font-size: 12px; color: var(--t2); }
+.status .meta b { color: var(--text); font-weight: 600; }
+.status .row { display: flex; gap: 8px; margin-top: 14px; }
+.status .row .btn { flex: 1; justify-content: center; }
+
+/* C: glance strip */
+.strip { width: 372px; height: 64px; display: flex; align-items: center; gap: 12px; padding: 0 12px 0 14px; border-radius: 999px; }
+.strip .ph { width: 16px; height: 28px; border-radius: 5px; border: 1.3px solid var(--line2); flex: none; }
+.strip .beam { width: 46px; height: 10px; border-radius: 10px; background: linear-gradient(90deg, rgba(235,240,255,.05), rgba(235,240,255,.28)); flex: none; position: relative; }
+.strip .beam::after { content: ""; position: absolute; top: 1px; left: 18px; width: 8px; height: 8px; border-radius: 2px; background: #eef1f6; }
+.strip .mt { display: grid; grid-template-columns: repeat(3, 11px); gap: 3px; flex: none; }
+.strip .mt i { width: 11px; height: 11px; border-radius: 3px; background: rgba(255,255,255,.12); }
+.strip .mt i.f { background: #eef1f6; }
+.strip .mt i.p { background: linear-gradient(0deg, #eef1f6 55%, rgba(255,255,255,.12) 55%); }
+.strip .txt { flex: 1; min-width: 0; line-height: 1.25; }
+.strip .txt b { display: block; font-size: 13px; font-weight: 600; }
+.strip .txt span { font-size: 11.5px; color: var(--t2); }
+.strip .icon-btn { width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--line2); display: grid; place-items: center; flex: none; }
+.strip .icon-btn.solid { background: #eef1f6; color: #0a0d14; border-color: transparent; }
+.caption { position: absolute; left: 24px; top: 20px; max-width: 420px; color: #1a1a1c; font-size: 13px; background: rgba(255,255,255,.75); padding: 10px 12px; border-radius: 10px; }
+.caption b { display: block; font-size: 14px; margin-bottom: 2px; }
+</style>
+</head>
+<body>
+<div class="switch">
+  <b>Tray popup</b>
+  <button aria-pressed="true" data-v="a">A · Clean menu</button>
+  <button aria-pressed="false" data-v="b">B · Status card</button>
+  <button aria-pressed="false" data-v="c">C · Glance pill</button>
+  <span>Opens when you click the tray icon. Static mockups at real size.</span>
+</div>
+
+<div class="desk">
+  <!-- A -->
+  <div class="caption" data-v="a"><b>A · Clean menu</b>The same three actions as now, in the app's dark style with icons. Smallest change: quick to use, says what's happening in one line at the top.</div>
+  <div class="pop" data-v="a">
+    <div class="card menu">
+      <div class="who"><i class="dot"></i><span><b>Receiving gta-vice</b> · 57%</span></div>
+      <div class="mi hover"><svg class="ico" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M2 6h12"/></svg>Open Tessura</div>
+      <div class="mi"><svg class="ico" viewBox="0 0 16 16"><path d="M1.8 4.2c0-.7.5-1.2 1.2-1.2h3l1.4 1.5H13c.7 0 1.2.5 1.2 1.2v6.1c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2z"/></svg>Extract folder</div>
+      <div class="mi"><svg class="ico" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="4" height="4" rx=".6"/><rect x="9.5" y="2.5" width="4" height="4" rx=".6"/><rect x="2.5" y="9.5" width="4" height="4" rx=".6"/><path d="M9.5 9.5h1.5v1.5M13.5 9.5v4h-4"/></svg>Pair phone</div>
+      <div class="sep"></div>
+      <div class="mi quit"><svg class="ico" viewBox="0 0 16 16"><path d="M8 2v6M4.6 4.2a5 5 0 1 0 6.8 0"/></svg>Quit Tessura</div>
+    </div>
+  </div>
+
+  <!-- B -->
+  <div class="caption" data-v="b" hidden><b>B · Status card</b>A small version of the home screen: what's arriving, the part tiles filling up, speed and time left. Check on a transfer without opening the whole window.</div>
+  <div class="pop" data-v="b" hidden>
+    <div class="card status">
+      <div class="top"><b>Tessura</b><span style="display:flex;align-items:center;gap:7px"><i class="dot"></i>Pixel 8 on USB</span></div>
+      <h3>gta-vice</h3>
+      <h2><strong>3.1 GB</strong> of 5.4 GB is here</h2>
+      <div class="tiles"><i style="--f:100%"></i><i style="--f:56%"></i><i></i></div>
+      <div class="meta"><span><b>38 MB/s</b></span><span><b>1 min</b> left</span><span>then extracts</span></div>
+      <div class="row">
+        <span class="btn solid">Open Tessura</span>
+        <span class="btn">Quit</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- C -->
+  <div class="caption" data-v="c" hidden><b>C · Glance pill</b>One slim line: phone, light, the part tiles, and how far along it is. The round buttons open the app or quit. The most compact option.</div>
+  <div class="pop" data-v="c" hidden>
+    <div class="card strip">
+      <span class="ph"></span><span class="beam"></span>
+      <span class="mt"><i class="f"></i><i class="p"></i><i></i></span>
+      <span class="txt"><b>gta-vice · 57%</b><span>38 MB/s · 1 min left</span></span>
+      <span class="icon-btn solid" title="Open Tessura"><svg class="ico" viewBox="0 0 16 16"><path d="M4 12L12 4M6 4h6v6"/></svg></span>
+      <span class="icon-btn" title="Quit"><svg class="ico" viewBox="0 0 16 16"><path d="M8 2v6M4.6 4.2a5 5 0 1 0 6.8 0"/></svg></span>
+    </div>
+  </div>
+
+  <div class="taskbar"><span>ENG</span><span class="ti on"></span><span>7:40 AM</span></div>
+</div>
+
+<script>
+document.querySelectorAll('.switch button').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('.switch button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+  document.querySelectorAll('[data-v]').forEach((n) => { if (n.tagName !== 'BUTTON') n.hidden = n.dataset.v !== b.dataset.v; });
+}));
+</script>
+</body>
+</html>

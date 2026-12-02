@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Tessura: rocket launch</title>
+<style>
+@font-face { font-family: "Urbanist"; font-weight: 100 900; src: url("../fonts/urbanist-latin.woff2") format("woff2"); }
+:root { --bg: #05070d; --line: rgba(255,255,255,.08); --line2: rgba(255,255,255,.15); --text: #eceef2; --t2: #a3a9b5; --t3: #7d8493; --ok: #7fd3a8;
+  --tile: linear-gradient(180deg, #f4f6fb, #d8deeb); --mono: "Cascadia Mono", Consolas, monospace; --ease: cubic-bezier(.16,1,.3,1); --pop: cubic-bezier(.34,1.56,.64,1); }
+* { box-sizing: border-box; }
+body { margin: 0; background: #0b0d12; color: var(--text); font: 14px/1.45 "Urbanist", "Segoe UI", sans-serif; }
+.top { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: #0b0d12; z-index: 5; }
+.top b { font-weight: 600; } .top span { color: var(--t3); font-size: 12.5px; }
+.top button { margin-left: auto; font: inherit; cursor: pointer; border: 0; height: 30px; padding: 0 16px; border-radius: 99px; background: #eef1f6; color: #0a0d14; font-weight: 500; }
+.wrap { display: flex; gap: 26px; justify-content: center; align-items: center; padding: 18px 14px; flex-wrap: wrap; }
+.cap { text-align: center; color: var(--t2); font-size: 12.5px; margin-top: 10px; }
+
+.rays { position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(60% 46% at 50% -8%, rgba(230,236,255,.22), transparent 70%),
+    conic-gradient(from 160deg at 50% -12%, transparent 0deg, rgba(255,255,255,.05) 5deg, transparent 10deg, rgba(255,255,255,.08) 17deg, transparent 23deg, rgba(255,255,255,.05) 29deg, transparent 35deg); }
+.rays::after { content: ""; position: absolute; inset: 0; opacity: 0; background: radial-gradient(50% 60% at 50% -5%, rgba(235,240,255,.34), transparent 70%); }
+.flash .rays::after { animation: swell 1.4s ease-out; }
+@keyframes swell { 25% { opacity: 1; } }
+
+/* phone */
+.phone { width: 300px; height: 560px; border-radius: 30px; background: var(--bg); position: relative; overflow: hidden; box-shadow: 0 0 0 8px #17191f, 0 0 0 9px #2a2d35; }
+.pc { position: absolute; left: 50%; top: 34px; width: 84px; height: 54px; margin-left: -42px; border: 1.5px solid var(--line2); border-radius: 10px; background: rgba(255,255,255,.03); }
+.pc::after { content: ""; position: absolute; left: 50%; bottom: -9px; width: 30px; margin-left: -15px; border-top: 1.5px solid var(--line2); }
+.pc.hit { animation: hit .5s var(--pop); border-color: rgba(255,255,255,.8); }
+@keyframes hit { 40% { transform: scale(1.14); box-shadow: 0 0 0 8px rgba(255,255,255,.08); } }
+.pcname { position: absolute; left: 0; right: 0; top: 104px; text-align: center; font-size: 11.5px; color: var(--t2); }
+.mosaic { position: absolute; left: 0; right: 0; top: 250px; display: grid; justify-content: center; gap: 8px; grid-template-columns: repeat(2, 60px); }
+.tile { width: 60px; height: 60px; border-radius: 12px; position: relative; overflow: hidden; border: 1px solid var(--line2); background: rgba(255,255,255,.03); transition: border-color .4s, background .4s; }
+.tile .fill { position: absolute; inset: auto 0 0 0; height: 100%; background: var(--tile); transition: height .5s var(--ease); }
+.tile .num { position: absolute; left: 8px; bottom: 6px; font: 600 11px var(--mono); color: #0a0d14; transition: color .3s; }
+.tile svg { position: absolute; right: 6px; top: 6px; width: 15px; height: 15px; } .tile svg path { fill: none; stroke: #0a0d14; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transition: stroke .3s; }
+.tile.lift { animation: lift .5s var(--ease); }
+@keyframes lift { 50% { transform: translateY(-5px); } }
+.tile.freed { border-color: rgba(127,211,168,.55); background: rgba(127,211,168,.06); } .tile.freed .fill { height: 0; } .tile.freed .num { color: var(--ok); } .tile.freed svg path { stroke: var(--ok); }
+.head { position: absolute; left: 0; right: 0; top: 400px; text-align: center; padding: 0 18px; }
+.head p { margin: 0; color: var(--t2); font-size: 14px; }
+.head h1 { margin: 1px 0 0; font-size: 20px; font-weight: 400; color: var(--t2); letter-spacing: -.02em; }
+.head h1 strong { color: #fff; font-weight: 600; }
+.head.rise { animation: up .5s var(--ease); }
+@keyframes up { from { opacity: 0; transform: translateY(8px); } }
+
+/* the rocket: a stack of the parts' light with a nose and a flame */
+.rocket { position: absolute; left: 50%; width: 26px; margin-left: -13px; top: 196px; opacity: 0; }
+.rocket .nose { width: 0; height: 0; margin: 0 auto; border-left: 9px solid transparent; border-right: 9px solid transparent; border-bottom: 14px solid #f4f6fb; }
+.rocket .seg { width: 18px; height: 14px; margin: 2px auto 0; border-radius: 4px; background: var(--tile); }
+.rocket .fins { position: relative; height: 0; }
+.rocket .fins::before, .rocket .fins::after { content: ""; position: absolute; top: -12px; width: 0; height: 0; border-bottom: 12px solid #c9d0e0; }
+.rocket .fins::before { left: -3px; border-left: 7px solid transparent; } .rocket .fins::after { right: -3px; border-right: 7px solid transparent; }
+.rocket .flame { width: 10px; height: 22px; margin: 2px auto 0; border-radius: 0 0 8px 8px; background: linear-gradient(180deg, #fff, rgba(190,205,255,.7) 40%, transparent); transform-origin: top; opacity: 0; }
+.rocket.build { animation: build .45s var(--pop) forwards; }
+@keyframes build { from { opacity: 0; transform: scale(.4); } to { opacity: 1; transform: scale(1); } }
+.rocket.rumble { opacity: 1; animation: rumble .09s linear infinite; }
+.rocket.rumble .flame, .rocket.fly .flame { opacity: 1; animation: flick .08s linear infinite alternate; }
+@keyframes rumble { 0% { transform: translateX(-1px); } 100% { transform: translateX(1px); } }
+@keyframes flick { from { transform: scaleY(.7); } to { transform: scaleY(1.25); } }
+.rocket.fly { opacity: 1; animation: fly .75s cubic-bezier(.55,0,.85,.4) forwards; }
+@keyframes fly { to { transform: translateY(-150px) scale(.45); opacity: 0; } }
+.spark { position: absolute; width: var(--s); height: var(--s); border-radius: 2px; background: var(--c, #eef1f6); pointer-events: none; animation: sp var(--d) cubic-bezier(.2,.8,.3,1) forwards; }
+@keyframes sp { to { transform: translate(var(--dx), var(--dy)) rotate(var(--r)) scale(.3); opacity: 0; } }
+.chip { position: absolute; width: 12px; height: 12px; border-radius: 3px; background: var(--tile); pointer-events: none; transition: transform .45s var(--ease), opacity .45s; }
+
+/* pc window */
+.win { width: 470px; height: 310px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); position: relative; overflow: hidden; }
+.win .bar { height: 34px; display: flex; align-items: center; padding: 0 12px; font-weight: 600; font-size: 14px; position: relative; }
+.win .ph { position: absolute; left: 34px; top: 86px; width: 44px; height: 82px; border-radius: 11px; border: 1.5px solid var(--line2); }
+.win .beam { position: absolute; left: 86px; width: 150px; top: 118px; height: 18px; border-radius: 18px; background: linear-gradient(90deg, rgba(235,240,255,.03), rgba(235,240,255,.17) 60%, rgba(235,240,255,.06)); }
+.win .mosaic { top: 84px; left: auto; right: 44px; grid-template-columns: repeat(2, 60px); }
+.win .tile .fill { height: 0; } .win .tile .num { color: var(--t2); } .win .tile svg { opacity: 0; }
+.win .tile.in .fill { height: 100%; } .win .tile.in .num { color: #0a0d14; } .win .tile.in svg { opacity: .8; }
+.win .tile.won { animation: pop .5s var(--pop); }
+@keyframes pop { 40% { transform: scale(1.13); } }
+.win .head { top: 214px; }
+.rk2 { position: absolute; left: 84px; top: 114px; width: 26px; opacity: 0; transform: rotate(90deg); }
+.rk2.land { animation: land .7s cubic-bezier(.15,.6,.3,1) forwards; }
+@keyframes land { 0% { opacity: 0; transform: translateX(-30px) rotate(90deg) scale(.5); } 20% { opacity: 1; } 100% { opacity: 1; transform: translateX(160px) rotate(90deg) scale(1); } }
+.rk2.gone { opacity: 0; transition: opacity .15s; }
+@media (prefers-reduced-motion: reduce) { * { animation-duration: 1ms !important; transition-duration: 1ms !important; } }
+</style>
+</head>
+<body>
+<div class="top"><b>Rocket launch</b><span>Plays when the PC has every part of a game. Left: your phone. Right: the PC, same moment.</span><button id="replay">Replay</button></div>
+<div class="wrap">
+  <div>
+    <div class="phone" id="phone"><div class="rays"></div>
+      <div class="pc" id="pc"></div><div class="pcname">DESKTOP-VUK</div>
+      <div class="rocket" id="rocket"><div class="nose"></div><div class="seg"></div><div class="seg"></div><div class="fins"></div><div class="flame"></div></div>
+      <div class="mosaic" id="pm"></div>
+      <div class="head" id="ph"></div>
+    </div>
+    <div class="cap">Phone: the parts' light gathers into a rocket and flies to the PC</div>
+  </div>
+  <div>
+    <div class="win" id="win"><div class="rays"></div><div class="bar">Tessura</div>
+      <div class="ph"></div><div class="beam"></div>
+      <div class="rocket rk2" id="rk2"><div class="nose"></div><div class="seg"></div><div class="seg"></div><div class="fins"></div><div class="flame" style="opacity:1"></div></div>
+      <div class="mosaic" id="wm"></div>
+      <div class="head" id="wh"></div>
+    </div>
+    <div class="cap">PC: the rocket arrives along the light and bursts into the tiles (for later)</div>
+  </div>
+</div>
+<script>
+const $ = (s) => document.querySelector(s);
+const CHECK = '<svg viewBox="0 0 18 18"><path d="M3.5 9.5 L7.5 13 L14.5 5"/></svg>';
+let timers = [];
+const at = (ms, f) => timers.push(setTimeout(f, ms));
+function sparks(host, x, y, n, opt = {}) {
+  for (let i = 0; i < n; i++) {
+    const b = document.createElement('span'); b.className = 'spark';
+    const a = opt.down ? Math.PI / 2 + (Math.random() - .5) * 1.2 : Math.random() * 6.283, d = (opt.dist || 60) * (.5 + Math.random());
+    b.style.cssText = `left:${x}px;top:${y}px;--dx:${Math.cos(a) * d}px;--dy:${Math.sin(a) * d}px;--r:${Math.random() * 360}deg;--s:${3 + Math.random() * 5}px;--d:${.5 + Math.random() * .5}s;${Math.random() < .3 ? '--c:#7fd3a8' : ''}`;
+    host.append(b); b.addEventListener('animationend', () => b.remove());
+  }
+}
+function head(el, g, h) { el.innerHTML = `<p>${g}</p><h1>${h}</h1>`; el.classList.remove('rise'); void el.offsetWidth; el.classList.add('rise'); }
+
+function play() {
+  timers.forEach(clearTimeout); timers = [];
+  document.querySelectorAll('.spark,.chip').forEach((n) => n.remove());
+  const phone = $('#phone'), rocket = $('#rocket'), pc = $('#pc'), rk2 = $('#rk2'), win = $('#win');
+  rocket.className = 'rocket'; rk2.className = 'rocket rk2'; pc.className = 'pc'; phone.classList.remove('flash'); win.classList.remove('flash');
+  $('#pm').innerHTML = [1, 2].map((n) => `<div class="tile"><div class="fill"></div>${CHECK}<span class="num">0${n}</span></div>`).join('');
+  $('#wm').innerHTML = [1, 2].map((n) => `<div class="tile in"><div class="fill"></div>${CHECK}<span class="num">0${n}</span></div>`).join('');
+  head($('#ph'), 'sekiro', 'The PC has <strong>both parts</strong>');
+  head($('#wh'), 'sekiro', '<strong>2 of 2</strong> parts are here');
+
+  // 1. each tile gives a square of light, they meet above the mosaic
+  at(700, () => {
+    const pr = phone.getBoundingClientRect();
+    document.querySelectorAll('#pm .tile').forEach((t) => {
+      t.classList.add('lift');
+      const r = t.getBoundingClientRect(); const c = document.createElement('span'); c.className = 'chip';
+      c.style.left = (r.left - pr.left + 24) + 'px'; c.style.top = (r.top - pr.top + 10) + 'px'; phone.append(c);
+      requestAnimationFrame(() => { c.style.transform = `translate(${150 - (r.left - pr.left + 30)}px, ${212 - (r.top - pr.top + 10)}px) scale(1.2)`; });
+      at(430, () => c.remove());
+    });
+  });
+  // 2. the rocket assembles, rumbles, launches
+  at(1150, () => rocket.classList.add('build'));
+  at(1650, () => { rocket.className = 'rocket rumble'; head($('#ph'), 'sekiro', '<strong>Launching</strong> to DESKTOP-VUK'); });
+  for (let k = 0; k < 6; k++) at(1650 + k * 110, () => sparks(phone, 150, 268, 3, { down: true, dist: 30 }));
+  at(2350, () => { rocket.className = 'rocket fly'; sparks(phone, 150, 262, 12, { down: true, dist: 70 }); });
+  // 3. it reaches the PC at the top: impact
+  at(2950, () => { pc.classList.add('hit'); phone.classList.add('flash'); sparks(phone, 150, 62, 16, { dist: 60 }); head($('#ph'), 'sekiro', '<strong>On your PC</strong>, unpacking'); });
+  // PC side, same clock: rocket comes in along the light, hits the mosaic
+  at(2500, () => rk2.classList.add('land'));
+  at(3150, () => {
+    rk2.className = 'rocket rk2'; win.classList.add('flash');
+    const wr = win.getBoundingClientRect(), m = $('#wm').getBoundingClientRect();
+    sparks(win, m.left - wr.left + m.width / 2, m.top - wr.top + m.height / 2, 26, { dist: 90 });
+    document.querySelectorAll('#wm .tile').forEach((t, i) => at(i * 110, () => t.classList.add('won')));
+    head($('#wh'), 'sekiro', '<strong>Extracted</strong> and ready to play');
+  });
+  // 4. PC confirms: the phone frees its copies
+  at(4300, () => {
+    document.querySelectorAll('#pm .tile').forEach((t, i) => at(i * 150, () => t.classList.add('freed')));
+    head($('#ph'), 'sekiro', 'Freed <strong>9.8 GB</strong> on this phone');
+  });
+}
+$('#replay').addEventListener('click', play);
+play();
+</script>
+</body>
+</html>

@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Tessura: three directions</title>
+<style>
+@font-face { font-family: "Urbanist"; font-weight: 100 900; src: url("../fonts/urbanist-latin.woff2") format("woff2"); }
+:root {
+  --bg: #05070d; --line: rgba(255,255,255,.08); --line2: rgba(255,255,255,.15);
+  --text: #eceef2; --t2: #a3a9b5; --t3: #7d8493; --ok: #7fd3a8; --bad: #f19191; --warn: #e9be72;
+  --mono: "Cascadia Mono", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: #0b0d12; color: var(--text); font: 14px/1.5 "Urbanist", "Segoe UI", sans-serif; }
+.switch { position: sticky; top: 0; z-index: 9; display: flex; gap: 8px; align-items: center; padding: 12px 16px; background: #0b0d12; border-bottom: 1px solid var(--line); }
+.switch b { font-weight: 600; margin-right: 8px; }
+.switch button { font: inherit; color: var(--t2); background: none; border: 1px solid var(--line2); border-radius: 99px; height: 30px; padding: 0 14px; cursor: pointer; }
+.switch button[aria-pressed="true"] { color: #fff; background: #20242c; }
+.switch span { color: var(--t3); margin-left: auto; font-size: 12.5px; }
+.stage { padding: 20px; display: grid; place-items: center; }
+.frame { width: 940px; height: 620px; position: relative; overflow: hidden; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); }
+.frame[hidden] { display: none; }
+.rays { position: absolute; inset: 0; pointer-events: none;
+  background:
+    radial-gradient(28% 70% at 50% -18%, rgba(230,236,255,.20), transparent 70%),
+    conic-gradient(from 168deg at 50% -20%, transparent 0deg, rgba(255,255,255,.05) 4deg, transparent 8deg, rgba(255,255,255,.07) 13deg, transparent 17deg, rgba(255,255,255,.04) 21deg, transparent 26deg) ; }
+.bar { position: relative; height: 54px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 0 18px; }
+.brand { font-weight: 600; font-size: 18px; }
+.pills { display: flex; gap: 6px; }
+.pill { height: 28px; padding: 0 13px; border-radius: 99px; border: 1px solid var(--line2); color: var(--t2); font-size: 12.5px; display: inline-flex; align-items: center; gap: 7px; }
+.pill.on { color: #fff; background: #20242c; }
+.end { justify-self: end; display: flex; gap: 10px; align-items: center; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.btn { height: 30px; padding: 0 13px; border-radius: 99px; border: 1px solid var(--line2); color: var(--text); font-size: 12.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 7px; background: rgba(255,255,255,.02); }
+.btn.solid { background: #eef1f6; color: #0a0d14; border-color: transparent; }
+.btn.danger { background: var(--bad); color: #1a0708; border-color: transparent; }
+.mono { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+.note { position: absolute; bottom: 10px; right: 14px; color: var(--t3); font-size: 11.5px; }
+
+/* ---------- A: Mosaic ---------- */
+.a-body { position: relative; display: grid; grid-template-columns: 200px 1fr; height: calc(100% - 54px); }
+.a-rail { padding: 18px 10px 18px 18px; display: flex; flex-direction: column; gap: 4px; }
+.a-rail .h { color: var(--t3); font-size: 11.5px; padding: 0 10px 6px; }
+.a-item { padding: 9px 10px; border-radius: 10px; display: grid; gap: 2px; }
+.a-item.on { background: rgba(255,255,255,.05); }
+.a-item b { font-weight: 600; font-size: 13px; }
+.a-item small { color: var(--t2); font-size: 11.5px; }
+.a-item small.bad { color: var(--bad); }
+.a-item small.ok { color: var(--ok); }
+.a-main { display: flex; flex-direction: column; align-items: center; padding-top: 46px; }
+.mosaic { display: grid; grid-template-columns: repeat(3, 92px); gap: 10px; }
+.tile { width: 92px; height: 92px; border-radius: 16px; position: relative; overflow: hidden;
+  background: rgba(255,255,255,.035); border: 1px solid var(--line2); display: grid; place-items: end start; padding: 9px 10px; }
+.tile i { position: absolute; inset: auto 0 0 0; background: linear-gradient(180deg, #f3f5fa, #d9dfec); }
+.tile span { position: relative; font-family: var(--mono); font-size: 12px; color: #0a0d14; font-weight: 600; }
+.tile.bad { border-color: var(--bad); background: rgba(241,145,145,.08); }
+.tile.bad span { color: var(--bad); }
+.tile.bad::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(135deg, transparent 0 7px, rgba(241,145,145,.16) 7px 8px); }
+.a-head { margin-top: 26px; text-align: center; }
+.a-head h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -.02em; }
+.a-head p { margin: 4px 0 16px; color: var(--t2); }
+.a-actions { display: flex; gap: 8px; justify-content: center; }
+
+/* ---------- B: Manifest ---------- */
+.b-body { position: relative; height: calc(100% - 54px); display: grid; grid-template-rows: auto 1fr auto; padding: 8px 28px 0; }
+.b-top { display: flex; justify-content: space-between; align-items: end; padding: 18px 0 14px; }
+.b-top h1 { margin: 0; font-size: 30px; font-weight: 600; letter-spacing: -.025em; }
+.b-top p { margin: 2px 0 0; color: var(--t2); }
+.b-tabs { display: flex; gap: 18px; font-size: 13px; color: var(--t3); border-bottom: 1px solid var(--line); }
+.b-tabs span { padding: 8px 0; }
+.b-tabs span.on { color: #fff; box-shadow: inset 0 -2px 0 #fff; }
+.rows { overflow: hidden; }
+.row { display: grid; grid-template-columns: 34px 1fr 92px 120px; align-items: center; gap: 12px; height: 46px; border-bottom: 1px solid var(--line); }
+.row .n { color: var(--t3); }
+.row .name { font-weight: 500; }
+.row .meter { height: 4px; border-radius: 4px; background: rgba(255,255,255,.07); position: relative; margin-top: 6px; }
+.row .meter i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: #e9edf5; }
+.row.bad .meter i { background: var(--bad); }
+.row .st { font-size: 12px; text-align: right; color: var(--t2); }
+.row .st.ok { color: var(--ok); } .row .st.bad { color: var(--bad); }
+.cmd { display: flex; align-items: center; gap: 10px; height: 54px; border-top: 1px solid var(--line); margin: 0 -28px; padding: 0 28px; background: rgba(8,10,15,.85); font-size: 12.5px; color: var(--t2); }
+.cmd .spacer { flex: 1; }
+.cmd .k { border: 1px solid var(--line2); border-radius: 5px; padding: 0 5px; font-family: var(--mono); font-size: 11px; color: var(--t2); }
+
+/* ---------- C: Link ---------- */
+.c-body { position: relative; height: calc(100% - 54px); display: flex; flex-direction: column; align-items: center; }
+.link { position: relative; width: 640px; height: 250px; margin-top: 30px; }
+.device { position: absolute; top: 40px; border: 1.5px solid var(--line2); background: rgba(255,255,255,.02); }
+.phone { left: 40px; width: 92px; height: 170px; border-radius: 20px; }
+.phone::before { content: ""; position: absolute; top: 9px; left: 50%; width: 22px; height: 5px; border-radius: 4px; transform: translateX(-50%); background: var(--line2); }
+.pc { right: 30px; width: 190px; height: 128px; border-radius: 12px; top: 52px; }
+.pc::after { content: ""; position: absolute; bottom: -22px; left: 50%; width: 70px; height: 14px; transform: translateX(-50%); border-top: 1.5px solid var(--line2); border-radius: 4px 4px 0 0; }
+.device small { position: absolute; bottom: -42px; left: 50%; transform: translateX(-50%); white-space: nowrap; color: var(--t2); font-size: 12px; }
+.beam { position: absolute; left: 140px; right: 230px; top: 110px; height: 30px;
+  background: linear-gradient(90deg, rgba(235,240,255,.02), rgba(235,240,255,.16), rgba(235,240,255,.02)); border-radius: 30px; }
+.chip-tile { position: absolute; top: 113px; width: 24px; height: 24px; border-radius: 7px; background: #eef1f6; }
+.chip-tile.dim { opacity: .35; }
+.pc .files { position: absolute; inset: 14px; display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; align-content: start; }
+.pc .files b { aspect-ratio: 1; border-radius: 5px; background: #eef1f6; }
+.pc .files b.e { background: transparent; border: 1px dashed var(--line2); }
+.c-head { text-align: center; margin-top: 46px; }
+.c-head p { margin: 0; color: var(--t2); font-size: 19px; }
+.c-head h1 { margin: 2px 0 0; font-size: 28px; font-weight: 400; color: var(--t2); letter-spacing: -.02em; }
+.c-head h1 strong { color: #fff; font-weight: 600; }
+.c-stats { display: flex; gap: 22px; margin-top: 16px; color: var(--t2); font-size: 13px; }
+.c-stats b { color: var(--text); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="switch">
+  <b>Tessura home screen</b>
+  <button aria-pressed="true" data-f="a">A · Mosaic</button>
+  <button aria-pressed="false" data-f="b">B · Manifest</button>
+  <button aria-pressed="false" data-f="c">C · Link</button>
+  <span>Static mockups at the real 940 × 620 window size. Same data in each: eldenring, part 05 broken.</span>
+</div>
+
+<div class="stage">
+  <!-- A: MOSAIC -->
+  <section class="frame" id="f-a">
+    <div class="rays"></div>
+    <div class="bar"><div class="brand">Tessura</div>
+      <div class="pills"><span class="pill on">Receive</span><span class="pill">Pair phone</span><span class="pill">Settings</span></div>
+      <div class="end"><span class="pill"><i class="dot"></i>Pixel 8 on USB</span></div></div>
+    <div class="a-body">
+      <nav class="a-rail">
+        <div class="h">Transfers</div>
+        <div class="a-item on"><b>eldenring</b><small class="bad">Part 05 broken</small></div>
+        <div class="a-item"><b>gta-vice</b><small>Receiving · 57%</small></div>
+        <div class="a-item"><b>roblox</b><small class="ok">Extracted · 3 h ago</small></div>
+      </nav>
+      <main class="a-main">
+        <div class="mosaic">
+          <div class="tile"><i style="height:100%"></i><span>01</span></div>
+          <div class="tile"><i style="height:100%"></i><span>02</span></div>
+          <div class="tile"><i style="height:100%"></i><span>03</span></div>
+          <div class="tile"><i style="height:100%"></i><span>04</span></div>
+          <div class="tile bad"><span>05</span></div>
+          <div class="tile"><i style="height:100%"></i><span>06</span></div>
+        </div>
+        <div class="a-head">
+          <h1>eldenring needs one part again</h1>
+          <p>Part 05 failed its checksum. The other five are fine.</p>
+          <div class="a-actions"><span class="btn solid">Ask the phone for part 05</span><span class="btn">Show parts</span></div>
+        </div>
+      </main>
+    </div>
+    <div class="note">Each part is a tile that fills with light as it arrives. The name Tessura comes from tessera, a mosaic tile.</div>
+  </section>
+
+  <!-- B: MANIFEST -->
+  <section class="frame" id="f-b" hidden>
+    <div class="rays" style="opacity:.55"></div>
+    <div class="bar"><div class="brand">Tessura</div>
+      <div class="pills"><span class="pill on">Receive</span><span class="pill">Pair phone</span><span class="pill">Settings</span></div>
+      <div class="end"><span class="pill"><i class="dot"></i>Pixel 8 on USB</span></div></div>
+    <div class="b-body">
+      <div>
+        <div class="b-tabs"><span class="on">eldenring</span><span>gta-vice · 57%</span><span>roblox</span></div>
+        <div class="b-top">
+          <div><h1>eldenring</h1><p>Moving from phone over USB · 24.0 GB · 5 of 6 verified</p></div>
+          <span class="btn danger">Resend part 05</span>
+        </div>
+      </div>
+      <div class="rows">
+        <div class="row"><span class="n mono">01</span><div><span class="name">eldenringpart01.rar</span><div class="meter"><i style="width:100%"></i></div></div><span class="mono" style="color:var(--t2)">4.0 GB</span><span class="st ok">Verified</span></div>
+        <div class="row"><span class="n mono">02</span><div><span class="name">eldenringpart02.rar</span><div class="meter"><i style="width:100%"></i></div></div><span class="mono" style="color:var(--t2)">4.0 GB</span><span class="st ok">Verified</span></div>
+        <div class="row"><span class="n mono">03</span><div><span class="name">eldenringpart03.rar</span><div class="meter"><i style="width:100%"></i></div></div><span class="mono" style="color:var(--t2)">4.0 GB</span><span class="st ok">Verified</span></div>
+        <div class="row"><span class="n mono">04</span><div><span class="name">eldenringpart04.rar</span><div class="meter"><i style="width:100%"></i></div></div><span class="mono" style="color:var(--t2)">4.0 GB</span><span class="st ok">Verified</span></div>
+        <div class="row bad"><span class="n mono">05</span><div><span class="name">eldenringpart05.rar</span><div class="meter"><i style="width:100%"></i></div></div><span class="mono" style="color:var(--t2)">4.0 GB</span><span class="st bad">Checksum failed</span></div>
+        <div class="row"><span class="n mono">06</span><div><span class="name">eldenringpart06.rar</span><div class="meter"><i style="width:100%"></i></div></div><span class="mono" style="color:var(--t2)">4.0 GB</span><span class="st ok">Verified</span></div>
+      </div>
+      <div class="cmd">
+        <span>Password</span><span class="mono" style="color:var(--t3)">none needed</span>
+        <span class="spacer"></span>
+        <span>Extract to Downloads\Tessura\Extracted</span>
+        <span class="btn">Extract <span class="k">Enter</span></span>
+      </div>
+    </div>
+    <div class="note" style="bottom:66px">A plain, dense list: the parts are the screen. Closer to a file manager than a chat app.</div>
+  </section>
+
+  <!-- C: LINK -->
+  <section class="frame" id="f-c" hidden>
+    <div class="rays"></div>
+    <div class="bar"><div class="brand">Tessura</div>
+      <div class="pills"><span class="pill on">Receive</span><span class="pill">Pair phone</span><span class="pill">Settings</span></div>
+      <div class="end"><span class="pill"><i class="dot"></i>Pixel 8 on USB</span></div></div>
+    <div class="c-body">
+      <div class="link">
+        <div class="device phone"><small>Pixel 8</small></div>
+        <div class="beam"></div>
+        <span class="chip-tile" style="left:200px"></span>
+        <span class="chip-tile dim" style="left:262px"></span>
+        <span class="chip-tile" style="left:318px"></span>
+        <div class="device pc">
+          <div class="files"><b></b><b></b><b></b><b class="e"></b><b class="e"></b><b class="e"></b></div>
+          <small>This PC</small>
+        </div>
+      </div>
+      <div class="c-head">
+        <p>gta-vice</p>
+        <h1><strong>3.1 GB</strong> of 5.4 GB is here</h1>
+      </div>
+      <div class="c-stats"><span><b>38 MB/s</b> over USB</span><span><b>1 min</b> left</span><span>Part 2 of 3</span></div>
+    </div>
+    <div class="note">The connection itself is the picture: parts travel along the light from phone to PC.</div>
+  </section>
+</div>
+
+<script>
+document.querySelectorAll('.switch button').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('.switch button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+  document.querySelectorAll('.frame').forEach((f) => (f.hidden = f.id !== 'f-' + b.dataset.f));
+}));
+</script>
+</body>
+</html>

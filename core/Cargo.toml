@@ -1,0 +1,32 @@
+[package]
+name = "tessura-core"
+description = "Tessura PC receiver: resumable part upload, SHA-256 verify, multi-volume extraction"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "tessura_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tessura-headless"
+path = "src/bin/headless.rs"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "time", "signal"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+regex = "1"
+indexmap = "2"
+rand = "0.8"
+qrcode = { version = "0.14", default-features = false }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }

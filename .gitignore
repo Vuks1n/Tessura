@@ -1,0 +1,15 @@
+# Rust / Tauri
+/target
+/app/gen
+
+# dev helper logs (scripts/run.ps1); root only, so app/build.rs and build.gradle.kts stay tracked
+/build.*
+*.log
+
+# Android
+/android/.gradle
+/android/build
+/android/app/build
+/android/local.properties
+*.apk
+.idea/
