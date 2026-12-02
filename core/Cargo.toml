@@ -26,6 +26,7 @@ indexmap = { version = "2", features = ["serde"] }
 rand = "0.8"
 qrcode = { version = "0.14", default-features = false }
 zip = { version = "2", default-features = false, features = ["deflate", "deflate64", "aes-crypto"] }
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["aes256"] }
 
 [dev-dependencies]
 tempfile = "3"

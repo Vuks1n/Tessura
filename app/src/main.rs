@@ -248,6 +248,23 @@ async fn check_update_now(app: tauri::AppHandle) -> Result<Value, String> {
     Ok(found.unwrap_or(Value::Null))
 }
 
+/// Download and install the update that was found, then let its installer restart Tessura.
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
+    let found = {
+        let ctx = app.state::<Ctx>();
+        // Closing in the middle of unpacking would throw that work away.
+        if ctx.state.snapshot().iter().any(|b| b["status"] == "EXTRACTING") {
+            return Err("A game is being unpacked. Install the update when it is done.".into());
+        }
+        let found = ctx.update.lock().unwrap().clone();
+        found.ok_or("There is no update to install.")?
+    };
+    tauri::async_runtime::spawn_blocking(move || update::install(&found)).await.map_err(|e| e.to_string())??;
+    app.exit(0);
+    Ok(())
+}
+
 /// Switch the look-for-updates-at-start check, and the notice that comes with it, on or off.
 #[tauri::command]
 fn set_update_check(ctx: State<Ctx>, value: bool) {
@@ -544,7 +561,11 @@ fn main() {
                             "tone": "warn",
                             "title": format!("<strong>Tessura {}</strong> is out", found["version"].as_str().unwrap_or("")),
                             "sub": format!("You have {}. Switch this notice off in Settings.", env!("CARGO_PKG_VERSION")),
-                            "actions": [{ "label": "Get it", "cmd": "open_url", "args": { "url": found["url"] }, "solid": true }],
+                            "actions": [if found["installer"].is_string() {
+                                json!({ "label": "Install", "cmd": "install_update", "solid": true })
+                            } else {
+                                json!({ "label": "Get it", "cmd": "open_url", "args": { "url": found["url"] }, "solid": true })
+                            }],
                         }),
                     );
                 });
@@ -577,6 +598,7 @@ fn main() {
             set_pref,
             set_low_space,
             check_update_now,
+            install_update,
             set_update_check,
             open_url,
             test_toast,

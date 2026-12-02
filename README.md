@@ -26,9 +26,9 @@ the phone delete its copies. You come back to a folder that is ready to use.
 
 **Low space mode.** Normally an archive and what comes out of it sit on the disk at the same
 time, so an 89 GB game needs about 178 GB. Tessura can give the archive's space back *while* it
-unpacks: a zip is hollowed out behind the reader, and RAR parts are deleted the moment they are
-finished with. That same game then needs about 89 GB plus one part. It switches itself on when
-a game would not fit otherwise.
+unpacks: a `.zip`, a `.7z` or one big `.rar` is hollowed out behind the reader, and RAR parts
+are deleted the moment they are finished with. That same game then needs about 89 GB plus a
+little. It switches itself on when a game would not fit otherwise.
 
 **Only the broken part is sent again.** If one part of a set arrives damaged, Tessura names that
 part, keeps the rest, and the phone sends just that one again.
@@ -46,8 +46,13 @@ phone gets its own key and its own folder, and can be removed without touching t
 
 ### Windows
 
-Build the installer (see below) and run `Tessura-Setup-<version>.exe`. It installs for you only,
-so Windows does not ask for an administrator password, and it has these check marks:
+**[Download Tessura for Windows](https://github.com/Vuks1n/tessura/releases/latest/download/Tessura-Setup.exe)**
+(Windows 10 or 11), then run it. Every version is on the
+[releases page](https://github.com/Vuks1n/tessura/releases).
+
+The installer is not signed yet, so Windows may say it "protected your PC": choose
+**More info**, then **Run anyway**. It installs for you only, so Windows does not ask for an
+administrator password, and it has these check marks:
 
 | Check mark | Default | What it does |
 |---|---|---|
@@ -56,7 +61,8 @@ so Windows does not ask for an administrator password, and it has these check ma
 | Desktop shortcut | on | |
 | Start Tessura when Windows starts | off | Starts it in the tray at sign-in, without a window |
 
-Tessura keeps receiving from the tray when its window is closed.
+Tessura keeps receiving from the tray when its window is closed. When a newer version is out
+it tells you, and one click installs it; the notice can be switched off in Settings.
 
 ### Android
 
@@ -111,20 +117,6 @@ protocol/    how the phone and the PC talk
 The phone talks to the PC over plain HTTP on port 54820, on your own network or through the USB
 cable. Uploads resume where they stopped, and every file is checked against its SHA-256 on
 arrival. The whole exchange is described in [protocol/SPEC.md](protocol/SPEC.md).
-
-## Beta: what is not there yet
-
-- **No ready-made downloads.** You build the installer and the APK yourself for now.
-- **The update check only tells you.** With the switch on, Tessura looks at this project's
-  GitHub releases and shows a notice when a newer one exists. It does not install anything.
-- **Low space mode does not cover every archive.** One huge single `.rar`, `.7z`, and `.z01`
-  split sets are unpacked the normal way. Zips need an NTFS drive to be freed early.
-- **Low space mode trades safety for space.** If unpacking stops halfway, the parts already
-  freed have to be sent again.
-- **Archive passwords are not saved on the PC.** If it restarts in the middle of a protected
-  archive, it asks again.
-- **A queue's schedule can start a few minutes late** while the phone is in deep sleep.
-- **Parts of one game must share a name.** `game.part1.rar` and `gm.part2.rar` are two games.
 
 ## Credits
 

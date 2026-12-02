@@ -101,11 +101,16 @@ game's size plus a little:
 
 - **`.zip`, `partNN.zip` sets, `.zip.001` pieces**: read by the built-in reader, which punches
   the bytes it has finished with out of the file (NTFS sparse ranges). Works for one huge zip.
+- **`.7z`, `.7z.001` pieces**: read by the built-in 7z reader, which punches out the same way.
+  It knows LZMA, LZMA2, the BCJ filters, Delta and AES; a `.7z` packed with anything else goes to
+  7-Zip and is unpacked the normal way.
 - **`.rar` volumes with UnRAR**: each volume is deleted when UnRAR opens the next one.
-- **Anything else** (`.7z`, `.z01` sets, a single huge `.rar`): unpacked the normal way.
+- **One big `.rar` with UnRAR**: the bytes of each file UnRAR has finished are punched out.
+- **Anything else** (`.z01` sets, `.rar` on a PC that has 7-Zip but no UnRAR, any archive on a
+  drive that is not NTFS): unpacked the normal way.
 
 It is on for every game when switched on in Settings, and switches itself on for any game whose
-archive would not fit next to its unpacked files on the same drive. A wrong zip password is
+archive would not fit next to its unpacked files on the same drive. A wrong password is
 caught before anything is freed. If unpacking fails after space was freed, those parts are marked
 `CORRUPT`, the batch becomes `CORRUPT_PARTS`, and the phone sends them again (it only deletes its
 copies after `EXTRACTED`).

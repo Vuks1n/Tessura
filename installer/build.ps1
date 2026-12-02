@@ -75,6 +75,9 @@ if ($LASTEXITCODE -ne 0) { throw 'makensis failed' }
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
 Copy-Item $out $dist -Force
+# The copy that goes on a GitHub release: the README's download link and the app's own updater
+# look for this name, whatever the version.
+Copy-Item $out (Join-Path $dist 'Tessura-Setup.exe') -Force
 $where = Join-Path $dist (Split-Path $out -Leaf)
 if (-not $NoCopy) {
   $downloads = Join-Path $env:USERPROFILE 'Downloads'

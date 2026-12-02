@@ -748,17 +748,25 @@ async function forgetPhone(d) {
 function renderUpdate() {
   const up = S.snap.update;
   $('#update-on').setAttribute('aria-checked', String(Boolean(S.snap.update_check)));
-  $('#update-get').hidden = !up;
-  $('#update-note').textContent = up
-    ? `Tessura ${up.version} is out. You have ${S.snap.version}.`
-    : S.updateNote || (S.snap.update_check
-      ? 'Looks on GitHub for a newer Tessura when it starts, and tells you. Nothing installs by itself.'
-      : 'Off: Tessura does not look for newer versions, and shows no update notice.');
+  const get = $('#update-get');
+  get.hidden = !up;
+  get.disabled = Boolean(S.updating);
+  // With an installer on the release, one click installs it; without, the click opens the page.
+  // If installing failed, the next click opens the page so the update is never out of reach.
+  get.textContent = up?.installer && !S.updateFailed ? 'Install' : 'Get it';
+  $('#update-note').textContent = S.updating
+    ? `Getting Tessura ${up?.version || ''}. It will close and open again by itself.`
+    : up
+      ? `${S.updateFailed ? S.updateFailed + ' ' : ''}Tessura ${up.version} is out. You have ${S.snap.version}.`
+      : S.updateNote || (S.snap.update_check
+        ? 'Looks on GitHub for a newer Tessura when it starts, and tells you. It installs only when you say so.'
+        : 'Off: Tessura does not look for newer versions, and shows no update notice.');
   $('#about-note').textContent = `Tessura ${S.snap.version}. Made by ${S.snap.made_by || 'Vuks1n'}.`;
   $('#about-repo').textContent = (S.snap.repo_url || '').replace('https://', '') || 'Project page';
   const foot = $('#footer-update');
   foot.hidden = !up;
-  if (up) foot.textContent = `Update to ${up.version}`;
+  foot.disabled = Boolean(S.updating);
+  if (up) foot.textContent = S.updating ? `Getting ${up.version}…` : `Update to ${up.version}`;
 }
 
 function renderSettings() {
@@ -774,7 +782,7 @@ function renderSettings() {
     el('span', { class: path ? 'mono' : 'note' }, path ?? missing));
   $('#set-tools').replaceChildren(
     row('7-Zip', t.seven_zip, 'Not found. Needed for .rar and .7z; plain .zip works without it.'),
-    row('UnRAR', t.unrar, 'Optional. Gives the most precise broken-part reports for .rar.'),
+    row('UnRAR', t.unrar, 'Optional. Needed for low space mode on .rar, and names a broken .rar part most precisely.'),
     row('ADB', t.adb, 'Not found. Needed for the USB cable connection.'));
   $('#set-tools-dir').textContent = t.dir ? `Drop helpers into ${t.dir}` : '';
   renderNotifySettings();
@@ -935,7 +943,21 @@ function wire() {
     }
     scheduleRefresh(0);
   });
-  const getUpdate = () => S.snap?.update && call('open_url', { url: S.snap.update.url });
+  const getUpdate = async () => {
+    const up = S.snap?.update;
+    if (!up || S.updating) return;
+    if (!up.installer || S.updateFailed) return call('open_url', { url: up.url });
+    S.updating = true;
+    S.updateFailed = '';
+    renderUpdate();
+    try {
+      await call('install_update'); // on success the app closes; the installer opens it again
+    } catch (err) {
+      S.updating = false;
+      S.updateFailed = String(err);
+      renderUpdate();
+    }
+  };
   $('#update-get').addEventListener('click', getUpdate);
   $('#footer-update').addEventListener('click', getUpdate);
   $('#about-repo').addEventListener('click', () => call('open_url', { url: S.snap.repo_url }));

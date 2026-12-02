@@ -1,7 +1,7 @@
 ; Tessura PC installer (NSIS 3). Build it with installer\build.ps1, which fetches the parts,
 ; finds the release exe and passes the three defines below.
 ;
-;   /DVERSION=2.0.0  /DEXE_SOURCE=C:\...\tessura-pc.exe  /DPAYLOAD=C:\...\payload  /DOUT_FILE=C:\...\Tessura-Setup-2.0.0.exe
+;   /DVERSION=2.1.0  /DEXE_SOURCE=C:\...\tessura-pc.exe  /DPAYLOAD=C:\...\payload  /DOUT_FILE=C:\...\Tessura-Setup-2.1.0.exe
 ;
 ; Installs for the current user only (no administrator prompt). The 7-Zip and ADB check marks
 ; put those programs in Tessura's own "tools" folder, which is where the app looks for them.
@@ -13,7 +13,7 @@ Unicode true
 !include "FileFunc.nsh"
 
 !ifndef VERSION
-  !define VERSION "2.0.0"
+  !define VERSION "2.1.0"
 !endif
 !ifndef EXE_SOURCE
   !error "Pass /DEXE_SOURCE=<path to the release tessura-pc.exe> (installer\build.ps1 does this)."
@@ -25,6 +25,7 @@ Unicode true
   !define OUT_FILE "Tessura-Setup-${VERSION}.exe"
 !endif
 
+Var Updating
 !define APP "Tessura"
 !define EXE "tessura-pc.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tessura"
@@ -146,6 +147,13 @@ Section "-size"
   WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" "$0"
 SectionEnd
 
+; After Tessura updated itself, open it again.
+Section "-reopen"
+  ${If} $Updating == 1
+    Exec '"$INSTDIR\${EXE}"'
+  ${EndIf}
+SectionEnd
+
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecApp} "The app itself. Always installed."
   !ifdef Sec7z
@@ -172,6 +180,25 @@ Function .onInit
   ${GetOptions} $1 "/AUTOSTART" $2
   ${IfNot} ${Errors}
     !insertmacro SelectSection ${SecAuto}
+  ${EndIf}
+  ; "/S /UPDATE" is how Tessura updates itself: every choice stays as it is on this PC now.
+  ClearErrors
+  ${GetOptions} $1 "/UPDATE" $2
+  ${IfNot} ${Errors}
+    StrCpy $Updating 1
+    !ifdef Sec7z
+      ${IfNot} ${FileExists} "$INSTDIR\tools\7z.exe"
+        !insertmacro UnselectSection ${Sec7z}
+      ${EndIf}
+    !endif
+    !ifdef SecAdb
+      ${IfNot} ${FileExists} "$INSTDIR\tools\adb.exe"
+        !insertmacro UnselectSection ${SecAdb}
+      ${EndIf}
+    !endif
+    ${IfNot} ${FileExists} "$DESKTOP\Tessura.lnk"
+      !insertmacro UnselectSection ${SecDesk}
+    ${EndIf}
   ${EndIf}
 FunctionEnd
 

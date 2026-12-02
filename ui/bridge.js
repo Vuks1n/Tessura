@@ -136,7 +136,7 @@ function mock(cmd) {
         return ((r * 7 + c * 13 + r * c) % 5) < 2;
       }));
       return wait({
-        version: '2.0.0', user_name: 'alex',
+        version: '2.1.0', user_name: 'alex',
         pairing: { host: '192.168.1.42', port: 54820, pc_name: 'DESKTOP-TESSURA', token: 'a94f82c10e7b4d319c28e501f6308d12' },
         qr, batches: mockBatches(kind),
         devices: [
@@ -145,7 +145,7 @@ function mock(cmd) {
         ],
         notify: { on: true, extracted: true, failed: true, password: true, stopped: true, part: false, phone: false, away: true },
         low_space: mockLowSpace, free_space_bytes: 11.4 * 1024 ** 3,
-        update: kind === 'update' && mockUpdateCheck ? { version: '2.1.0', url: 'https://github.com/Vuks1n/tessura/releases/latest' } : null,
+        update: kind === 'update' && mockUpdateCheck ? { version: '2.2.0', url: 'https://github.com/Vuks1n/tessura/releases/latest', installer: 'https://github.com/Vuks1n/tessura/releases/download/v2.2.0/Tessura-Setup-2.2.0.exe' } : null,
         update_check: mockUpdateCheck, repo_url: 'https://github.com/Vuks1n/tessura', made_by: 'Vuks1n',
         staging_dir: 'C:\\Users\\you\\Downloads\\Tessura\\Staging',
         extract_dir: 'C:\\Users\\you\\Downloads\\Tessura\\Extracted',
@@ -170,7 +170,8 @@ function mock(cmd) {
       ], 100);
     case 'set_low_space': mockLowSpace = !mockLowSpace; return wait(true, 50);
     case 'set_update_check': mockUpdateCheck = !mockUpdateCheck; return wait(true, 50);
-    case 'check_update_now': return wait(kind === 'update' ? { version: '2.1.0', url: 'https://github.com/Vuks1n/tessura/releases/latest' } : null, 600);
+    case 'install_update': return new Promise((_, no) => setTimeout(() => no('This is the preview: nothing is installed here.'), 2500));
+    case 'check_update_now': return wait(kind === 'update' ? { version: '2.2.0', url: 'https://github.com/Vuks1n/tessura/releases/latest', installer: 'https://github.com/Vuks1n/tessura/releases/download/v2.2.0/Tessura-Setup-2.2.0.exe' } : null, 600);
     case 'extract': return wait('b-starfall');
     case 'resend_corrupt': return wait(['starfallpart05.rar']);
     case 'new_pair_key': return wait({ host: '192.168.1.42', port: 54820, pc_name: 'DESKTOP-TESSURA', token: 'f00dfeed0e7b4d319c28e501f6301234' });
