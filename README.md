@@ -1,105 +1,136 @@
-# Tessura PC 2.0 (Rust)
+# Tessura
 
 ![Tessura: from your phone to your PC](docs/cover.png)
 
-Rewrite of the Tessura Windows companion from Python/Tkinter to **Rust + Tauri 2**.
-It receives multi-part archives from the Tessura Android app over USB or Wi-Fi,
-checks every part's SHA-256, extracts the set, and pinpoints the exact broken volume
-so the phone resends only that part.
+Tessura moves games and files from an Android phone to a Windows PC. The phone downloads.
+The PC receives, checks every byte, and unpacks archives by itself.
 
-The wire protocol is unchanged (see `protocol/SPEC.md` in the original repo), so the
-existing Android app works with it as-is.
+> **Beta.** Tessura works, but it is young. Expect rough edges, and keep a copy of anything you
+> could not download again. There is no ready-made APK yet: the Android app is built from source.
 
-## What changed from the Python version
+| | |
+|---|---|
+| ![A game in six parts, received and unpacked](docs/screenshots/receive-done.png) | ![One part arrived damaged](docs/screenshots/receive-broken.png) |
+| Six parts arrived, were checked and unpacked. | One part arrived damaged. Only that part is sent again. |
+| ![Settings, with low space mode](docs/screenshots/settings.png) | <img src="docs/screenshots/phone-design.png" alt="The phone app" width="300"> |
+| Low space mode, in Settings. | The phone app (a design render; real screenshots will replace it). |
 
-- One native `.exe` (~10 MB installer), no Python runtime, no PyInstaller.
-- Async receiver (axum/tokio) streams parts straight to disk with a 4 MB write buffer
-  and hashes while it writes.
-- New UI: navy-black canvas with light rays (WebGL shader), Urbanist type, pill tabs,
-  a composer card for password + actions, recent-transfer cards, a parts table.
-- The pair key and extract folder are remembered between launches, so the phone stays
-  paired. **New pair key** in *Pair phone* rotates it.
-- Resume is stricter: a resume past what the PC actually has returns `409` with
-  `X-Received-Bytes`, and a stale tail beyond the resume point is truncated.
-  A dropped connection leaves the part resumable instead of marking it corrupt.
-- If port 54820 is taken, it falls back to a free port (the QR code carries the port).
-- `tessura-headless` binary runs the receiver without a window.
+## What makes it different
 
-## Layout
+**It finishes the job by itself.** Download a game in parts on the phone and walk away. When
+the last part is done, the phone sends everything to the PC. The PC checks each part against
+its SHA-256, unpacks the archive (and asks for the password if it has one), and only then lets
+the phone delete its copies. You come back to a folder that is ready to use.
 
-```
-core/            tessura-core: the receiver, verifier, extractor (no UI)
-  src/server.rs        HTTP protocol v1 (axum)
-  src/state.rs         batches, parts, CUT safety, extraction orchestration
-  src/extractor.rs     UnRAR / 7-Zip / built-in zip, broken-volume parser
-  src/archive_parts.rs part01 / part1 / .zip.001 / .z01 / .r00 grouping
-  src/usb.rs           adb detection, reverse tunnel, USB speed probe
-  src/pairing.rs       LAN IP, pair token, QR matrix
-  src/bin/headless.rs  CLI receiver
-  tests/e2e.rs         end-to-end tests (ported from the Python suite)
-android/         the phone app (Kotlin + Compose): downloads parts, sends them here.
-                 Redesigned to match; written but not yet compiled. Open in Android Studio.
-app/             tessura-pc: Tauri shell, commands the UI calls
-ui/              HTML/CSS/JS (no build step), fonts, light-ray shader
-scripts/run.ps1  dev helper (builds in the background, logs to build.log)
-```
+**Low space mode.** Normally an archive and what comes out of it sit on the disk at the same
+time, so an 89 GB game needs about 178 GB. Tessura can give the archive's space back *while* it
+unpacks: a zip is hollowed out behind the reader, and RAR parts are deleted the moment they are
+finished with. That same game then needs about 89 GB plus one part. It switches itself on when
+a game would not fit otherwise.
 
-## Build and run
+**Only the broken part is sent again.** If one part of a set arrives damaged, Tessura names that
+part, keeps the rest, and the phone sends just that one again.
 
-Needs Rust (stable) and, for the installer, the Tauri CLI (`cargo install tauri-cli`).
-WebView2 ships with Windows 10/11.
+**Any file, many at once.** A video, an app, a script: each is its own download. A game in
+parts is one entry with a tile per part. Paste a pile of links and the phone sorts them out.
 
-```powershell
-cargo test -p tessura-core          # 16 tests
-cargo run -p tessura-pc             # desktop app (debug)
-cargo tauri build                   # run inside app/: NSIS installer in target/release/bundle/nsis
-cargo run -p tessura-core --bin tessura-headless -- --port 54820
-```
+**Queues that run while you sleep.** Each queue has its own limit and schedule, can wait for
+Wi-Fi or the charger, and can send to the PC as each download finishes.
 
-If the project sits in a very deep folder, Windows' 260-character path limit can break
-the build. `scripts/run.ps1` builds into `%TEMP%\tessura-target` in that case.
+**Cable or Wi-Fi, several phones.** Pair over Wi-Fi with a code, or plug in a USB cable. Each
+phone gets its own key and its own folder, and can be removed without touching the others.
 
-### Optional helpers
+## Get it
 
-Put these in a `tools` folder next to `tessura-pc.exe` (or install them normally):
+### Windows
 
-- `7z.exe` + `7z.dll`: needed for `.rar` and `.7z`. Plain `.zip` and `.zip.001` sets work without it.
-- `UnRAR.exe`: most precise broken-volume reports for `.rar`.
-- `adb.exe` + `AdbWinApi.dll` + `AdbWinUsbApi.dll`: needed for the USB cable connection.
-
-## Previewing the UI in a browser
-
-`ui/` runs in a plain browser with mock data, for design work:
-
-```powershell
-python -m http.server 5178 --directory ui
-```
-
-Then open `http://localhost:5178/?state=corrupt` (also `empty`, `receiving`, `done`).
-
-## Windows installer
-
-```powershell
-powershell -ExecutionPolicy Bypass -File installer\build.ps1
-```
-
-Makes `Tessura-Setup-<version>.exe` (in `dist\`, with a copy in your Downloads folder). The first
-run downloads 7-Zip, ADB, Microsoft's WebView2 setup program and the NSIS compiler into
-`%TEMP%\tessura-installer`; nothing is installed on the build PC. The sources are listed at the
-top of [installer/build.ps1](installer/build.ps1).
-
-The installer is per-user (no administrator prompt) and has these check marks:
+Build the installer (see below) and run `Tessura-Setup-<version>.exe`. It installs for you only,
+so Windows does not ask for an administrator password, and it has these check marks:
 
 | Check mark | Default | What it does |
 |---|---|---|
 | 7-Zip | on | Puts `7z.exe` in Tessura's `tools` folder, so `.rar` and `.7z` unpack |
 | ADB | on | Puts `adb.exe` there, so a phone can send over a USB cable |
 | Desktop shortcut | on | |
-| Start Tessura when Windows starts | off | Runs `tessura-pc.exe --tray` at sign-in: in the tray, no window |
+| Start Tessura when Windows starts | off | Starts it in the tray at sign-in, without a window |
 
-The logo is a vector drawing, `installer/art/logo.svg`. `cargo tauri icon` makes every icon size
-from it, `installer/art/make.ps1` makes the installer pictures and the phone's launcher layers
-(from `logo-mark.svg`, the mosaic without its plate), and `installer/art/cover.ps1` draws the
-cover picture.
+Tessura keeps receiving from the tray when its window is closed.
+
+### Android
+
+Build the APK from `android/` (see below), or open this repository in a GitHub Codespace, where
+the tools are set up for you. Android 8 or later.
+
+## Build from source
+
+**PC app.** Needs Rust (stable). WebView2 ships with Windows 10 and 11.
+
+```powershell
+cargo test -p tessura-core
+cargo run -p tessura-pc
+cargo build -p tessura-pc --release
+```
+
+**Installer.** Downloads 7-Zip, ADB, Microsoft's WebView2 setup program and the NSIS compiler
+into `%TEMP%\tessura-installer` the first time (the sources are listed at the top of the
+script), then writes the installer to `dist\`. Nothing is installed on the build PC.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\build.ps1
+```
+
+**Android app.** Java 17, Gradle 8.7 and Android SDK 34.
+
+```bash
+cd android
+gradle testDebugUnitTest assembleRelease
+```
+
+**Trying the PC window without a phone.** `ui/` runs in a plain browser with sample data:
+
+```powershell
+python -m http.server 5178 --directory ui
+```
+
+Then open `http://localhost:5178/?state=done` (also `corrupt`, `receiving`, `empty`).
+`scripts/fake-phone.sh` sends a small two-part archive to a running Tessura over loopback.
+
+## How it is put together
+
+```
+core/        the receiver: HTTP server, checksums, extraction, low space mode (Rust, no UI)
+app/         the Windows app around it (Tauri 2): tray, notifications, settings
+ui/          the window itself: plain HTML, CSS and JavaScript, no build step
+android/     the phone app (Kotlin, Jetpack Compose): downloads, queues, sending
+installer/   the Windows installer (NSIS) and the logo
+protocol/    how the phone and the PC talk
+```
+
+The phone talks to the PC over plain HTTP on port 54820, on your own network or through the USB
+cable. Uploads resume where they stopped, and every file is checked against its SHA-256 on
+arrival. The whole exchange is described in [protocol/SPEC.md](protocol/SPEC.md).
+
+## Beta: what is not there yet
+
+- **No ready-made downloads.** You build the installer and the APK yourself for now.
+- **The update check only tells you.** With the switch on, Tessura looks at this project's
+  GitHub releases and shows a notice when a newer one exists. It does not install anything.
+- **Low space mode does not cover every archive.** One huge single `.rar`, `.7z`, and `.z01`
+  split sets are unpacked the normal way. Zips need an NTFS drive to be freed early.
+- **Low space mode trades safety for space.** If unpacking stops halfway, the parts already
+  freed have to be sent again.
+- **Archive passwords are not saved on the PC.** If it restarts in the middle of a protected
+  archive, it asks again.
+- **A queue's schedule can start a few minutes late** while the phone is in deep sleep.
+- **Parts of one game must share a name.** `game.part1.rar` and `gm.part2.rar` are two games.
+
+## Credits
 
 Made by Vuks1n.
+
+Tessura uses the typefaces [Hanken Grotesk](https://github.com/marcologous/hanken-grotesk) and
+[Urbanist](https://github.com/coreyhu/Urbanist) (both SIL Open Font License 1.1), and two
+interface sounds from uisfx (CC0). The licence texts for what the phone app ships are in
+`android/licenses/`. The installer can bundle [7-Zip](https://www.7-zip.org) (LGPL, with the
+unRAR restriction) and ADB from the Android Open Source Project (Apache 2.0); both are fetched
+when the installer is built and are not part of this repository.

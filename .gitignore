@@ -2,7 +2,7 @@
 /target
 /app/gen
 
-# dev helper logs (scripts/run.ps1); root only, so app/build.rs and build.gradle.kts stay tracked
+# build logs; root only, so app/build.rs and build.gradle.kts stay tracked
 /build.*
 *.log
 
@@ -16,3 +16,11 @@
 
 # built installers
 /dist
+
+# `cargo tauri icon` also makes icons for platforms this project does not ship on
+/app/icons/android
+/app/icons/ios
+/app/icons/icon.icns
+/app/icons/StoreLogo.png
+/app/icons/Square*.png
+/app/icons/64x64.png

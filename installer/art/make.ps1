@@ -38,6 +38,18 @@ $r = New-Object System.Drawing.Rectangle(0, 0, 150, 57)
 $b = New-Object System.Drawing.Drawing2D.LinearGradientBrush($r, $top, $bottom, 90.0)
 $g.FillRectangle($b, $r); $g.DrawImage($logo, 100, 8, 41, 41); $g.Dispose(); Save-Bmp $head 'header.bmp'
 
+# Older Android launchers use the plain icons `cargo tauri icon` made; copy them across.
+$made = Join-Path $root 'app/icons/android'
+$res = Join-Path $root 'android/app/src/main/res'
+if (Test-Path $made) {
+  foreach ($dir in Get-ChildItem $made -Directory -Filter 'mipmap-*dpi') {
+    foreach ($name in 'ic_launcher.png', 'ic_launcher_round.png') {
+      $from = Join-Path $dir.FullName $name
+      if (Test-Path $from) { Copy-Item $from (Join-Path $res "$($dir.Name)\$name") -Force }
+    }
+  }
+}
+
 # Android launcher foreground: the mark alone on a 108 dp canvas, at each screen density
 if ($Mark -ne '') {
   $markImage = [System.Drawing.Bitmap]::FromFile($Mark)

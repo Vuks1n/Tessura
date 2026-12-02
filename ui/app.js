@@ -1011,6 +1011,8 @@ function wire() {
 rays = startRays($('.rays'));
 wire();
 refresh();
+// Preview only: ?view=settings (or pair) opens on that tab, so a screen can be linked or captured.
+if (!isTauri) { const v = new URLSearchParams(location.search).get("view"); if (v) setView(v); }
 if (mockPolls) setInterval(refresh, 400);
 if (isTauri) {
   call('check_usb').then((u) => { S.usb = u; renderStatus(); renderScene(); note('#usb-message', u.message, u.state === 'ready' ? 'ok' : ''); }).catch(() => {});

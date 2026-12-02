@@ -66,27 +66,27 @@ const part = (name, idx, size, status, recv = size, extra = {}) => ({
 
 function mockBatches(kind) {
   const elden = {
-    batch_id: 'b-elden', group_name: 'eldenring', transfer_action: 'CUT', auto_extract: true, transport: 'USB',
-    status: 'CORRUPT_PARTS', corrupt_parts: ['eldenringpart05.rar'],
-    error_detail: 'Checksum/CRC error in volume(s): eldenringpart05.rar', can_delete_mobile_source: false,
-    created_at: now - 26 * 60e3, extract_dir: 'C:\\Users\\you\\Downloads\\Tessura\\Extracted\\eldenring',
-    parts: [1, 2, 3, 4, 5, 6].map((i) => part(`eldenringpart0${i}.rar`, i, 4 * GB, i === 5 ? 'CORRUPT' : 'VERIFIED', 4 * GB,
+    batch_id: 'b-starfall', group_name: 'starfall', transfer_action: 'CUT', auto_extract: true, transport: 'USB',
+    status: 'CORRUPT_PARTS', corrupt_parts: ['starfallpart05.rar'],
+    error_detail: 'Checksum/CRC error in volume(s): starfallpart05.rar', can_delete_mobile_source: false,
+    created_at: now - 26 * 60e3, extract_dir: 'C:\\Users\\you\\Downloads\\Tessura\\Extracted\\starfall',
+    parts: [1, 2, 3, 4, 5, 6].map((i) => part(`starfallpart0${i}.rar`, i, 4 * GB, i === 5 ? 'CORRUPT' : 'VERIFIED', 4 * GB,
       i === 5 ? { error_detail: 'Checksum error in Data02.bdt' } : {})),
   };
-  const roblox = {
-    batch_id: 'b-roblox', group_name: 'roblox', transfer_action: 'COPY', auto_extract: true, transport: 'LAN',
+  const skyline = {
+    batch_id: 'b-skyline', group_name: 'skyline', transfer_action: 'COPY', auto_extract: true, transport: 'LAN',
     status: 'EXTRACTED', corrupt_parts: [], error_detail: '', can_delete_mobile_source: true,
-    created_at: now - 3 * 3600e3, extract_dir: 'C:\\Users\\you\\Downloads\\Tessura\\Extracted\\roblox',
-    parts: [1, 2, 3].map((i) => part(`robloxpart${i}.zip`, i, 1.2 * GB, 'VERIFIED')),
+    created_at: now - 3 * 3600e3, extract_dir: 'C:\\Users\\you\\Downloads\\Tessura\\Extracted\\skyline',
+    parts: [1, 2, 3].map((i) => part(`skylinepart${i}.zip`, i, 1.2 * GB, 'VERIFIED')),
   };
   const gta = {
-    batch_id: 'b-gta', group_name: 'gta-vice', transfer_action: 'CUT', auto_extract: true, transport: 'USB',
+    batch_id: 'b-gta', group_name: 'harbor-nights', transfer_action: 'CUT', auto_extract: true, transport: 'USB',
     status: 'RECEIVING', corrupt_parts: [], error_detail: '', can_delete_mobile_source: false,
     created_at: now - 4 * 60e3, extract_dir: '',
     parts: [
-      part('gta-vice.7z.001', 1, 2 * GB, 'VERIFIED'),
-      part('gta-vice.7z.002', 2, 2 * GB, 'RECEIVING', 1.13 * GB),
-      part('gta-vice.7z.003', 3, 1.4 * GB, 'PENDING', 0),
+      part('harbor-nights.7z.001', 1, 2 * GB, 'VERIFIED'),
+      part('harbor-nights.7z.002', 2, 2 * GB, 'RECEIVING', 1.13 * GB),
+      part('harbor-nights.7z.003', 3, 1.4 * GB, 'PENDING', 0),
     ],
   };
   const done = { ...elden, status: 'EXTRACTED', corrupt_parts: [], error_detail: '', can_delete_mobile_source: true,
@@ -97,17 +97,17 @@ function mockBatches(kind) {
   const liveParts = [1, 2, 3].map((i) => {
     const start = (i - 1) * 3.2 + 0.6;
     const f = Math.max(0, Math.min(1, (t - start) / 3.2));
-    return part(`gta-vice.7z.00${i}`, i, 1.8 * GB, f >= 1 ? 'VERIFIED' : f > 0 ? 'RECEIVING' : 'PENDING', f * 1.8 * GB);
+    return part(`harbor-nights.7z.00${i}`, i, 1.8 * GB, f >= 1 ? 'VERIFIED' : f > 0 ? 'RECEIVING' : 'PENDING', f * 1.8 * GB);
   });
   const allIn = liveParts.every((p) => p.status === 'VERIFIED');
   const live = { ...gta, parts: liveParts, created_at: T0,
     status: !allIn ? 'RECEIVING' : t < 11.6 ? 'EXTRACTING' : 'EXTRACTED', can_delete_mobile_source: allIn && t >= 11.6 };
   // ?state=livefail : six parts in, then extraction finds part 05 broken (exercises the fail animation)
   const failNow = t > 2;
-  const liveFail = { ...elden, status: failNow ? 'CORRUPT_PARTS' : 'EXTRACTING', corrupt_parts: failNow ? ['eldenringpart05.rar'] : [],
+  const liveFail = { ...elden, status: failNow ? 'CORRUPT_PARTS' : 'EXTRACTING', corrupt_parts: failNow ? ['starfallpart05.rar'] : [],
     parts: elden.parts.map((p) => (p.part_index === 5 ? (failNow ? p : { ...p, status: 'VERIFIED', error_detail: '' }) : p)) };
 
-  const all = { empty: [], receiving: [roblox, gta], corrupt: [roblox, gta, elden], done: [roblox, done], live: [roblox, live], livefail: [roblox, liveFail] };
+  const all = { empty: [], receiving: [skyline, gta], corrupt: [skyline, gta, elden], done: [skyline, done], live: [skyline, live], livefail: [skyline, liveFail] };
   const list = all[kind] ?? all.corrupt;
   return list.map((b) => ({
     ...b,
@@ -162,17 +162,17 @@ function mock(cmd) {
       return wait({ source: 'loopback', megabytes_per_sec: 912.4 }, 900);
     case 'take_toasts':
       return wait([
-        { tone: 'ok', title: '<strong>gta-vice</strong> is extracted and ready to play', tiles: ['f', 'f', 'f'],
+        { tone: 'ok', title: '<strong>harbor-nights</strong> is extracted and ready to play', tiles: ['f', 'f', 'f'],
           actions: [{ label: 'Open folder', cmd: 'reveal', solid: true }, { label: 'Open Tessura', cmd: 'x' }] },
-        { tone: 'bad', title: '<strong>Part 05</strong> of eldenring failed its checksum', tiles: ['f', 'f', 'f', 'f', 'x', 'f'],
+        { tone: 'bad', title: '<strong>Part 05</strong> of starfall failed its checksum', tiles: ['f', 'f', 'f', 'f', 'x', 'f'],
           actions: [{ label: 'Get it again', cmd: 'x', solid: true }, { label: 'Open Tessura', cmd: 'x' }] },
-        { tone: 'warn', title: 'Connection dropped on <strong>roblox.zip.002</strong>', sub: 'The phone can resume where it left off' },
+        { tone: 'warn', title: 'Connection dropped on <strong>skyline.zip.002</strong>', sub: 'The phone can resume where it left off' },
       ], 100);
     case 'set_low_space': mockLowSpace = !mockLowSpace; return wait(true, 50);
     case 'set_update_check': mockUpdateCheck = !mockUpdateCheck; return wait(true, 50);
     case 'check_update_now': return wait(kind === 'update' ? { version: '2.1.0', url: 'https://github.com/Vuks1n/tessura/releases/latest' } : null, 600);
-    case 'extract': return wait('b-elden');
-    case 'resend_corrupt': return wait(['eldenringpart05.rar']);
+    case 'extract': return wait('b-starfall');
+    case 'resend_corrupt': return wait(['starfallpart05.rar']);
     case 'new_pair_key': return wait({ host: '192.168.1.42', port: 54820, pc_name: 'DESKTOP-TESSURA', token: 'f00dfeed0e7b4d319c28e501f6301234' });
     default: return wait(true, 200);
   }
