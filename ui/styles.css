@@ -273,6 +273,19 @@ button:disabled { cursor: default; }
 @keyframes crack-in { from { stroke-dashoffset: 140; } }
 .tile.stopped { border-color: rgba(233,190,114,0.6); }
 
+/* the rocket the phone launched: it arrives along the light and bursts into the tiles */
+.rocket { position: absolute; left: 77px; top: 76px; width: 26px; pointer-events: none; transform: rotate(90deg); }
+.rocket .nose { width: 0; height: 0; margin: 0 auto; border-left: 9px solid transparent; border-right: 9px solid transparent; border-bottom: 14px solid #f4f6fb; }
+.rocket .seg { width: 18px; height: 14px; margin: 2px auto 0; border-radius: 4px; background: linear-gradient(180deg, #f4f6fb, #d8deeb); }
+.rocket .fins { position: relative; height: 0; }
+.rocket .fins::before, .rocket .fins::after { content: ""; position: absolute; top: -12px; width: 0; height: 0; border-bottom: 12px solid #c9d0e0; }
+.rocket .fins::before { left: -3px; border-left: 7px solid transparent; }
+.rocket .fins::after { right: -3px; border-right: 7px solid transparent; }
+.rocket .flame { width: 10px; height: 22px; margin: 2px auto 0; border-radius: 0 0 8px 8px; background: linear-gradient(180deg, #fff, rgba(190,205,255,0.7) 40%, transparent); transform-origin: top; animation: flick 80ms linear infinite alternate; }
+.rocket.land { animation: land 700ms cubic-bezier(.15,.6,.3,1) forwards; }
+@keyframes land { 0% { opacity: 0; transform: translateX(-30px) rotate(90deg) scale(.5); } 20% { opacity: 1; } 100% { opacity: 1; transform: translateX(236px) rotate(90deg) scale(1); } }
+@keyframes flick { from { transform: scaleY(.7); } to { transform: scaleY(1.25); } }
+
 /* particles */
 .bit { position: absolute; width: var(--s, 8px); height: var(--s, 8px); border-radius: 2px; background: var(--c, #eef1f6); pointer-events: none; }
 .bit.burst { animation: burst var(--d, .9s) cubic-bezier(.2,.8,.3,1) forwards; }
@@ -488,6 +501,18 @@ button:disabled { cursor: default; }
 .tools .badge { min-width: 96px; }
 .tools .mono { color: var(--text-3); font-size: 11.5px; overflow-wrap: anywhere; }
 .tools .note { margin: 0; }
+
+/* phones: filter chips in the rail, and the list on the Pair tab */
+.phone-filter { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 6px 8px; }
+.phone-filter .chip { height: 24px; padding: 0 9px; font-size: 11.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.phone-filter .chip[aria-pressed="true"] { background: #eef1f6; color: #0a0d14; border-color: transparent; }
+.rail-item small.from { color: var(--text-3); }
+.phones-block { margin-top: 30px; padding-top: 22px; border-top: 1px solid var(--line); }
+.phones { list-style: none; margin: 8px 0 0; padding: 0; }
+.phones li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; }
+.phones li + li { border-top: 1px solid var(--line); }
+.phones b { display: block; font-weight: 600; font-size: 13.5px; }
+.phones small { color: var(--text-2); font-size: 12px; }
 
 /* switches + the fold-away notification list */
 .tg { width: 36px; height: 20px; border-radius: 20px; background: rgba(255,255,255,0.12); position: relative; flex: none; }

@@ -22,6 +22,11 @@ enum class NotifyKind(val label: String, val hint: String, val default: Boolean)
 class AppStore(context: Context) {
     private val prefs = context.getSharedPreferences("tessura", Context.MODE_PRIVATE)
 
+    /** This phone's own id, made once: how a PC tells its phones apart. */
+    val deviceId: String
+        get() = prefs.getString("device_id", null)
+            ?: java.util.UUID.randomUUID().toString().also { prefs.edit().putString("device_id", it).apply() }
+
     // --- PCs -----------------------------------------------------------------
     fun loadPcs(): List<PcPairingConfig> {
         val arr = JSONArray(prefs.getString("pcs", "[]"))

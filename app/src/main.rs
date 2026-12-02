@@ -1,6 +1,9 @@
 // GUI app: never open a console window, in debug or release builds.
 #![windows_subsystem = "windows"]
 
+mod notify;
+
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -17,20 +20,46 @@ use tessura_core::usb::{round2, SpeedResult, UsbBridge, UsbStatus};
 use tessura_core::{default_base_dir, resolve_tools_dir, DEFAULT_PORT};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+/// Which notifications the user wants. Lives here (not in the window) so they still arrive
+/// when the window is closed to the tray.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Prefs {
+    pub on: bool,
+    pub extracted: bool,
+    pub failed: bool,
+    pub password: bool,
+    pub stopped: bool,
+    pub part: bool,
+    pub phone: bool,
+    /// Skip notifications while the Tessura window is in front.
+    pub away: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self { on: true, extracted: true, failed: true, password: true, stopped: true, part: false, phone: false, away: true }
+    }
+}
+
 /// Settings kept between launches, so the phone stays paired and the extract folder sticks.
 #[derive(Serialize, Deserialize, Default)]
 struct Settings {
     token: Option<String>,
     extract_dir: Option<PathBuf>,
+    #[serde(default)]
+    notify: Prefs,
 }
 
-struct Ctx {
-    state: Arc<ReceiverState>,
+pub struct Ctx {
+    pub state: Arc<ReceiverState>,
     pairing: RwLock<PairingInfo>,
     usb: UsbBridge,
     settings_path: PathBuf,
     _server: Mutex<ReceiverServer>,
-    toasts: Mutex<Vec<Value>>,
+    pub toasts: Mutex<Vec<Value>>,
+    pub prefs: RwLock<Prefs>,
+    pub throttle: Mutex<HashMap<String, Instant>>,
 }
 
 impl Ctx {
@@ -38,6 +67,7 @@ impl Ctx {
         let s = Settings {
             token: Some(self.pairing.read().unwrap().token.clone()),
             extract_dir: Some(self.state.extract_root()),
+            notify: self.prefs.read().unwrap().clone(),
         };
         if let Some(dir) = self.settings_path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -56,6 +86,8 @@ fn snapshot(ctx: State<Ctx>) -> Value {
         "pairing": pairing,
         "qr": pairing.qr_matrix(),
         "batches": ctx.state.snapshot(),
+        "devices": ctx.state.devices_json(),
+        "notify": *ctx.prefs.read().unwrap(),
         "staging_dir": ctx.state.staging_root(),
         "extract_dir": ctx.state.extract_root(),
         "tools": {
@@ -152,6 +184,7 @@ fn set_extract_dir(ctx: State<Ctx>, path: PathBuf) {
     ctx.save_settings();
 }
 
+/// A new shared code for pairing. Phones that already have their own key keep working.
 #[tauri::command]
 fn new_pair_key(ctx: State<Ctx>) -> PairingInfo {
     let token = generate_token();
@@ -167,30 +200,80 @@ fn new_pair_key(ctx: State<Ctx>) -> PairingInfo {
 }
 
 #[tauri::command]
+fn forget_device(ctx: State<Ctx>, device_id: String) -> bool {
+    ctx.state.forget_device(&device_id)
+}
+
+#[tauri::command]
+fn set_pref(ctx: State<Ctx>, key: String, value: bool) {
+    {
+        let mut p = ctx.prefs.write().unwrap();
+        match key.as_str() {
+            "on" => p.on = value,
+            "extracted" => p.extracted = value,
+            "failed" => p.failed = value,
+            "password" => p.password = value,
+            "stopped" => p.stopped = value,
+            "part" => p.part = value,
+            "phone" => p.phone = value,
+            "away" => p.away = value,
+            _ => return,
+        }
+    }
+    ctx.save_settings();
+}
+
+#[tauri::command]
+fn test_toast(app: tauri::AppHandle) {
+    notify::push_toast(
+        &app,
+        json!({ "tone": "ok", "title": "<strong>Test</strong>: this is how a finished transfer looks", "tiles": ["f", "f", "f"] }),
+    );
+}
+
+#[tauri::command]
 fn reveal(path: PathBuf) -> Result<(), String> {
     let _ = std::fs::create_dir_all(&path);
     std::process::Command::new("explorer").arg(&path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// Really quit (the window's close button only hides to the tray).
+/// Really quit (closing the window only goes to the tray).
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
-/// Bring the main window back from the tray (or from behind other windows).
-fn show_main(app: &tauri::AppHandle) {
+// ---------------------------------------------------------------------------
+// Windows. Closing the main window destroys it, and the hidden helper windows with it, so
+// WebView2 unloads and tray mode costs a few MB. The receiver keeps running in Rust.
+// ---------------------------------------------------------------------------
+
+/// Open the main window: bring it forward, or build it again if it was closed to the tray.
+pub fn show_main(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
-        let _ = app.emit("tessura", json!({ "type": "window_shown", "payload": {} }));
+        return;
+    }
+    if let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main") {
+        if let Ok(builder) = tauri::WebviewWindowBuilder::from_config(app, cfg) {
+            let _ = builder.build();
+        }
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tray: a small status card pops up above the icon (instead of the stock Windows menu).
-// ---------------------------------------------------------------------------
+/// With the main window gone, a hidden helper window only holds WebView2 in memory.
+fn release_if_tray_only(app: &tauri::AppHandle, label: &str) {
+    if app.get_webview_window("main").is_some() {
+        return;
+    }
+    if let Some(w) = app.get_webview_window(label) {
+        if !w.is_visible().unwrap_or(false) {
+            let _ = w.destroy();
+        }
+    }
+}
 
 /// Popup size in logical pixels; the card inside leaves a 10 px margin for its shadow.
 const TRAY_W: f64 = 320.0;
@@ -229,6 +312,7 @@ fn hide_popup(app: &tauri::AppHandle) {
             let _ = app.emit("tessura", json!({ "type": "tray_hidden", "payload": {} }));
         }
     }
+    release_if_tray_only(app, "tray");
 }
 
 fn toggle_popup(app: &tauri::AppHandle, cursor: tauri::PhysicalPosition<f64>) {
@@ -260,47 +344,16 @@ fn toggle_popup(app: &tauri::AppHandle, cursor: tauri::PhysicalPosition<f64>) {
     let _ = app.emit("tessura", json!({ "type": "tray_shown", "payload": {} }));
 }
 
+// async on purpose: on Windows a sync command must not create or destroy windows.
 #[tauri::command]
-fn open_main_from_tray(app: tauri::AppHandle) {
+async fn open_main_from_tray(app: tauri::AppHandle) {
     hide_popup(&app);
     show_main(&app);
 }
 
 #[tauri::command]
-fn close_tray_popup(app: tauri::AppHandle) {
+async fn close_tray_popup(app: tauri::AppHandle) {
     hide_popup(&app);
-}
-
-// ---------------------------------------------------------------------------
-// Notifications: small Tessura cards stacked above the tray. The main window decides what
-// to notify (it knows the user's choices); this side only queues, sizes and places them.
-// ---------------------------------------------------------------------------
-
-const TOAST_W: f64 = 300.0; // 280 px card + 10 px margin each side for its shadow
-
-// async on purpose: on Windows a sync command that creates a window deadlocks / does nothing.
-#[tauri::command]
-async fn show_toast(app: tauri::AppHandle, toast: Value) -> Result<(), String> {
-    app.state::<Ctx>().toasts.lock().unwrap().push(toast);
-    if app.get_webview_window("toast").is_none() {
-        // First toast: the page pulls the queue once it has loaded.
-        tauri::WebviewWindowBuilder::new(&app, "toast", tauri::WebviewUrl::App("toast.html".into()))
-            .title("Tessura")
-            .inner_size(TOAST_W, 10.0)
-            .resizable(false)
-            .decorations(false)
-            .transparent(true)
-            .shadow(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .focused(false)
-            .visible(false)
-            .build()
-            .map_err(|e| e.to_string())?;
-    } else {
-        let _ = app.emit("tessura", json!({ "type": "toast_ping", "payload": {} }));
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -308,19 +361,20 @@ fn take_toasts(ctx: State<Ctx>) -> Vec<Value> {
     std::mem::take(&mut *ctx.toasts.lock().unwrap())
 }
 
-/// The page reports its height; 0 means nothing left to show.
+/// The toast page reports its height; 0 means nothing left to show.
 #[tauri::command]
-fn toast_resize(app: tauri::AppHandle, height: f64) {
+async fn toast_resize(app: tauri::AppHandle, height: f64) {
     let Some(w) = app.get_webview_window("toast") else { return };
     if height < 1.0 {
         let _ = w.hide();
+        release_if_tray_only(&app, "toast");
         return;
     }
-    let _ = w.set_size(tauri::LogicalSize::new(TOAST_W, height));
+    let _ = w.set_size(tauri::LogicalSize::new(notify::TOAST_W, height));
     if let Ok(Some(m)) = w.primary_monitor() {
         let sf = m.scale_factor();
         let wa = m.work_area(); // screen minus the taskbar
-        let x = wa.position.x as f64 + wa.size.width as f64 - (TOAST_W + 6.0) * sf;
+        let x = wa.position.x as f64 + wa.size.width as f64 - (notify::TOAST_W + 6.0) * sf;
         let y = wa.position.y as f64 + wa.size.height as f64 - (height + 6.0) * sf;
         let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
     }
@@ -356,44 +410,39 @@ fn main() {
         // Launching Tessura again just brings the running copy forward (it owns the port).
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_dialog::init())
-        .on_window_event(|window, event| {
-            if window.label() != "main" {
-                // Tray card and toasts are only ever hidden, never destroyed. Click-away closing of
-                // the tray card lives in tray.js: Focused(false) also fires as focus moves into the
-                // webview right after showing, which made the card flicker.
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    if window.label() == "tray" {
-                        hide_popup(window.app_handle());
-                    } else {
-                        let _ = window.hide();
-                    }
-                }
-                return;
+        .on_window_event(|window, event| match (window.label(), event) {
+            // The main window really closes; Rust keeps receiving. Let go of hidden helpers too.
+            ("main", tauri::WindowEvent::Destroyed) => {
+                let app = window.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    release_if_tray_only(&app, "tray");
+                    release_if_tray_only(&app, "toast");
+                });
             }
-            // Closing the main window keeps receiving in the background; Quit is in the tray card.
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            ("main", _) => {}
+            // Tray card and toasts are hidden, not closed, by Alt+F4 and the like. Click-away
+            // closing of the tray card lives in tray.js (Focused(false) fires spuriously on show).
+            (label, tauri::WindowEvent::CloseRequested { api, .. }) => {
                 api.prevent_close();
-                let _ = window.hide();
-                let _ = window.emit("tessura", json!({ "type": "window_hidden", "payload": {} }));
+                if label == "tray" {
+                    hide_popup(window.app_handle());
+                } else {
+                    let _ = window.hide();
+                }
             }
+            _ => {}
         })
         .setup(|app| {
             build_tray(app)?;
-            let settings_path = app
-                .path()
-                .app_config_dir()
-                .unwrap_or_else(|_| default_base_dir())
-                .join("settings.json");
+            let config_dir = app.path().app_config_dir().unwrap_or_else(|_| default_base_dir());
+            let settings_path = config_dir.join("settings.json");
             let settings: Settings = std::fs::read(&settings_path)
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default();
 
             let handle = app.handle().clone();
-            let sink: EventSink = Arc::new(move |kind: &str, payload: Value| {
-                let _ = handle.emit("tessura", json!({ "type": kind, "payload": payload }));
-            });
+            let sink: EventSink = Arc::new(move |kind: &str, payload: Value| notify::on_core_event(&handle, kind, &payload));
 
             let token = settings.token.filter(|t| t.len() >= 16).unwrap_or_else(generate_token);
             let base = default_base_dir();
@@ -403,6 +452,7 @@ fn main() {
                 token.clone(),
                 resolve_tools_dir(),
                 Some(sink),
+                Some(config_dir.join("state.json")), // transfers and paired phones survive a restart
             );
             let server = tauri::async_runtime::block_on(ReceiverServer::start_with_fallback(
                 state.clone(),
@@ -414,13 +464,16 @@ fn main() {
             let ctx = Ctx {
                 pairing: RwLock::new(PairingInfo::new(port, Some(token))),
                 usb: UsbBridge::new(state.tools_dir.clone(), port),
-                state,
+                state: state.clone(),
                 settings_path,
                 _server: Mutex::new(server),
                 toasts: Mutex::new(Vec::new()),
+                prefs: RwLock::new(settings.notify),
+                throttle: Mutex::new(HashMap::new()),
             };
             ctx.save_settings();
             app.manage(ctx);
+            state.resume_interrupted();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -435,14 +488,24 @@ fn main() {
             clear_all,
             set_extract_dir,
             new_pair_key,
+            forget_device,
+            set_pref,
+            test_toast,
             reveal,
             quit_app,
             open_main_from_tray,
             close_tray_popup,
-            show_toast,
             take_toasts,
             toast_resize,
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to start Tessura");
+        .build(tauri::generate_context!())
+        .expect("failed to start Tessura")
+        .run(|_app, event| {
+            // No windows is normal here (tray mode). Only an explicit Quit ends the app.
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

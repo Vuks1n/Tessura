@@ -30,7 +30,7 @@ impl Harness {
         let tmp = tempfile::tempdir().unwrap();
         let staging = tmp.path().join("staging");
         let extracted = tmp.path().join("extracted");
-        let state = ReceiverState::new(staging.clone(), extracted.clone(), TOKEN.into(), None, None);
+        let state = ReceiverState::new(staging.clone(), extracted.clone(), TOKEN.into(), None, None, None);
         let server = ReceiverServer::start(state.clone(), "127.0.0.1", 0).await.unwrap();
         let base = format!("http://{}", server.addr);
         Self { _tmp: tmp, staging, extracted, state, _server: server, base, http: Client::new() }
@@ -241,4 +241,96 @@ async fn resume_past_received_bytes_returns_409() {
         .await;
     let (s, _, _) = h.req(Method::PUT, "/api/v1/batches/r/parts/r.zip", Some(b"12345".to_vec()), &[("X-Offset", "100".into())]).await;
     assert_eq!(s, StatusCode::CONFLICT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn usb_loopback_with_an_empty_token_header_is_allowed() {
+    // The first Android app sends the header empty over USB; that must count as "no token".
+    let h = Harness::new().await;
+    let r = h.http.get(format!("{}/api/v1/status", h.base)).header("X-Tessura-Token", "").send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_phone_gets_its_own_key_and_can_be_removed_alone() {
+    let h = Harness::new().await;
+    let pair = |id: &'static str, name: &'static str| {
+        let (http, base) = (h.http.clone(), h.base.clone());
+        async move {
+            let r = http.post(format!("{base}/api/v1/pair")).header("X-Tessura-Token", TOKEN)
+                .body(json!({ "device_id": id, "device_name": name }).to_string()).send().await.unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+            r.json::<Value>().await.unwrap()["device_key"].as_str().unwrap().to_string()
+        }
+    };
+    let pixel = pair("dev-pixel", "Pixel 8").await;
+    let galaxy = pair("dev-galaxy", "Galaxy S24").await;
+    assert_ne!(pixel, galaxy);
+
+    let get = |key: String| {
+        let (http, base) = (h.http.clone(), h.base.clone());
+        async move { http.get(format!("{base}/api/v1/batches")).header("X-Tessura-Token", key).send().await.unwrap().status() }
+    };
+    assert_eq!(get(pixel.clone()).await, StatusCode::OK);
+    assert_eq!(h.state.devices_json().len(), 2);
+    assert!(h.state.devices_json().iter().all(|d| d.get("key").is_none()), "keys never leave the PC");
+
+    assert!(h.state.forget_device("dev-pixel"));
+    assert_eq!(get(pixel).await, StatusCode::UNAUTHORIZED, "the removed phone is locked out");
+    assert_eq!(get(galaxy).await, StatusCode::OK, "the other phone is untouched");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_cancel_removes_the_batch_and_its_files_and_phones_get_their_own_folder() {
+    let h = Harness::new().await;
+    let zip = make_zip("a.txt", b"aaa");
+    let dev = [("X-Tessura-Device-Id", "abcd1234".to_string()), ("X-Tessura-Device", "Pixel 8".to_string())];
+    let (s, _, _) = h.req(Method::POST, "/api/v1/batches", Some(json!({
+        "batch_id": "c1", "group_name": "sekiro", "auto_extract": false,
+        "parts": [{ "part_name": "sekiro.part1.rar", "size_bytes": zip.len() }, { "part_name": "sekiro.part2.rar", "size_bytes": 9 }]
+    }).to_string().into_bytes()), &dev).await;
+    assert_eq!(s, StatusCode::CREATED);
+    h.put("/api/v1/batches/c1/parts/sekiro.part1.rar", &zip, &[("X-Offset", "0".into())]).await;
+
+    let batch = h.state.batch_json("c1").unwrap();
+    assert_eq!(batch["device_name"], "Pixel 8");
+    let staged = h.staging.join("Pixel 8 (abcd)/sekiro/sekiro.part1.rar");
+    assert!(staged.is_file(), "{}", batch["staging_dir"]);
+
+    let (s, _, _) = h.req(Method::DELETE, "/api/v1/batches/c1", None, &[]).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(!staged.exists());
+    assert!(h.state.batch_json("c1").is_none());
+    let (s, _, _) = h.req(Method::DELETE, "/api/v1/batches/c1", None, &[]).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transfers_and_phones_survive_a_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (staging, extracted, saved) = (tmp.path().join("s"), tmp.path().join("e"), tmp.path().join("state.json"));
+    let zip = make_zip("a.txt", b"aaa");
+    {
+        let state = ReceiverState::new(staging.clone(), extracted.clone(), TOKEN.into(), None, None, Some(saved.clone()));
+        let _server = ReceiverServer::start(state.clone(), "127.0.0.1", 0).await.unwrap();
+        let base = format!("http://{}", _server.addr);
+        let http = Client::new();
+        state.pair_device("dev-1", "Pixel 8", "LAN");
+        let r = http.post(format!("{base}/api/v1/batches")).header("X-Tessura-Token", TOKEN).body(json!({
+            "batch_id": "keep", "group_name": "roblox", "auto_extract": false, "archive_password": "hunter2",
+            "parts": [{ "part_name": "robloxpart1.zip", "size_bytes": zip.len(), "sha256": sha(&zip) }, { "part_name": "robloxpart2.zip", "size_bytes": 5 }]
+        }).to_string()).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::CREATED);
+        let r = http.put(format!("{base}/api/v1/batches/keep/parts/robloxpart1.zip")).header("X-Tessura-Token", TOKEN).body(zip.clone()).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+    assert!(!std::fs::read_to_string(&saved).unwrap().contains("hunter2"), "archive passwords are never written to disk");
+
+    let again = ReceiverState::new(staging, extracted, TOKEN.into(), None, None, Some(saved));
+    let batch = again.batch_json("keep").expect("batch restored");
+    assert_eq!(batch["status"], "RECEIVING");
+    assert_eq!(batch["parts"][0]["status"], "VERIFIED");
+    assert_eq!(batch["parts"][1]["status"], "PENDING");
+    assert_eq!(again.devices_json()[0]["name"], "Pixel 8");
+    assert!(again.device_by_key("nope").is_none());
 }

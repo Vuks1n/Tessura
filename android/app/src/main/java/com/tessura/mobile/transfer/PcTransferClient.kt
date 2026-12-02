@@ -87,7 +87,10 @@ sealed interface SendEvent {
  * Phone -> PC transfer client (protocol v1). One batch per game, keyed by a batch id the caller
  * keeps, so a dropped connection or an app restart continues the same batch instead of starting over.
  */
-class PcTransferClient {
+class PcTransferClient(private val deviceId: String = "", deviceName: String = "") {
+    // Header values must be plain ASCII or OkHttp refuses the request.
+    private val deviceName = deviceName.filter { it in ' '..'~' }.trim()
+
     private val http = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .writeTimeout(0, TimeUnit.SECONDS)
@@ -107,6 +110,9 @@ class PcTransferClient {
     private fun request(config: PcPairingConfig, path: String): Request.Builder =
         Request.Builder().url(config.baseUrl + path).apply {
             if (config.token.isNotEmpty()) header("X-Tessura-Token", config.token)
+            // Tells the PC which phone this is (it shows the name and keeps phones apart).
+            if (deviceId.isNotEmpty()) header("X-Tessura-Device-Id", deviceId)
+            if (deviceName.isNotEmpty()) header("X-Tessura-Device", deviceName)
         }
 
     private fun exec(req: Request): Response {
@@ -126,6 +132,22 @@ class PcTransferClient {
                 JSONObject(resp.body?.string() ?: "{}").optString("pc_name", config.pcName)
             }
         }
+    }
+
+    /**
+     * Trade the code from the QR for a key that belongs to this phone alone, so the PC can remove
+     * one phone without affecting the others. An older PC without pairing keeps the shared code.
+     */
+    suspend fun pair(config: PcPairingConfig): PcPairingConfig = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("device_id", deviceId).put("device_name", deviceName)
+            http.newCall(
+                request(config, "/api/v1/pair").post(body.toString().toRequestBody("application/json".toMediaType())).build()
+            ).execute().use { resp ->
+                val key = if (resp.isSuccessful) JSONObject(resp.body?.string() ?: "{}").optString("device_key", "") else ""
+                if (key.isEmpty()) config else config.copy(token = key)
+            }
+        }.getOrDefault(config)
     }
 
     suspend fun measureSendSpeed(config: PcPairingConfig, probeMegabytes: Int = 16): Result<EstimatedSpeedMeasurement> =
@@ -238,9 +260,14 @@ class PcTransferClient {
             awaitBatchTerminalState(config, batchId)
         }
 
-    /** Cancel + clean up: remove parts this batch already put on the PC. */
+    /** Cancel + clean up: drop the batch on the PC, with what it already received. */
     suspend fun removeFromPc(config: PcPairingConfig, batchId: String, partNames: List<String>): Unit =
         withContext(Dispatchers.IO) {
+            val cancelled = runCatching {
+                http.newCall(request(config, "/api/v1/batches/$batchId").delete().build()).execute().use { it.isSuccessful }
+            }.getOrDefault(false)
+            if (cancelled) return@withContext
+            // A PC from before batch cancel existed: remove the parts one by one instead.
             for (name in partNames) {
                 runCatching {
                     http.newCall(request(config, "/api/v1/batches/$batchId/parts/${enc(name)}").delete().build()).execute().close()

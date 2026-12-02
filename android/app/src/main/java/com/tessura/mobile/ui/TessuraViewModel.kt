@@ -110,7 +110,7 @@ data class AddGroup(val key: String, val urls: List<String>, val password: Strin
 class TessuraViewModel(app: Application) : AndroidViewModel(app) {
     private val appStore = AppStore(app)
     private val notifier = Notifier(app, appStore)
-    private val pcClient = PcTransferClient()
+    private val pcClient = PcTransferClient(appStore.deviceId, Build.MODEL)
     private val downloadDir = File(app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: app.filesDir, "TessuraParts")
 
     private val _ui = MutableStateFlow(TessuraUi())
@@ -522,13 +522,16 @@ class TessuraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addPcFromQr(raw: String) {
-        val cfg = runCatching { PcPairingConfig.fromQrJson(raw) }.getOrNull() ?: return say("That isn't a Tessura pairing code.")
-        lanPcs = lanPcs.filter { it.id != cfg.id } + cfg
-        appStore.savePcs(lanPcs)
-        // The first PC paired over Wi-Fi becomes the default unless a cable is already working.
-        if (lanPcs.size == 1 && online[PcPairingConfig.USB_ID] != true) appStore.defaultPcId = cfg.id
-        say("Paired with ${cfg.pcName}.")
-        refreshPcs()
+        val scanned = runCatching { PcPairingConfig.fromQrJson(raw) }.getOrNull() ?: return say("That isn't a Tessura pairing code.")
+        viewModelScope.launch {
+            val cfg = pcClient.pair(scanned) // swaps the shared code for this phone's own key
+            lanPcs = lanPcs.filter { it.id != cfg.id } + cfg
+            appStore.savePcs(lanPcs)
+            // The first PC paired over Wi-Fi becomes the default unless a cable is already working.
+            if (lanPcs.size == 1 && online[PcPairingConfig.USB_ID] != true) appStore.defaultPcId = cfg.id
+            say("Paired with ${cfg.pcName}.")
+            refreshPcs()
+        }
     }
 
     fun forgetPc(id: String) {

@@ -45,7 +45,9 @@ fn main() -> std::io::Result<()> {
                     println!("[{kind}] {payload}");
                 }
             })),
+            None,
         );
+        state.resume_interrupted();
         let mut server = ReceiverServer::start_with_fallback(state, "0.0.0.0", port).await?;
         let pairing = PairingInfo { port: server.addr.port(), ..pairing };
         println!("Tessura receiver listening on {}:{}", pairing.host, pairing.port);

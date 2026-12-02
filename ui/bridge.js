@@ -113,6 +113,7 @@ function mockBatches(kind) {
     ...b,
     total_bytes: b.parts.reduce((s, p) => s + p.size_bytes, 0),
     received_bytes: b.parts.reduce((s, p) => s + p.received_bytes, 0),
+    device_id: b.transport === 'USB' ? 'dev-pixel' : 'dev-galaxy', device_name: b.transport === 'USB' ? 'Pixel 8' : 'Galaxy S24',
     has_password: false, staging_dir: 'C:\\Users\\you\\Downloads\\Tessura\\Staging\\' + b.group_name,
   }));
 }
@@ -135,6 +136,11 @@ function mock(cmd) {
         version: '2.0.0', user_name: 'alex',
         pairing: { host: '192.168.1.42', port: 54820, pc_name: 'DESKTOP-TESSURA', token: 'a94f82c10e7b4d319c28e501f6308d12' },
         qr, batches: mockBatches(kind),
+        devices: [
+          { id: 'dev-pixel', name: 'Pixel 8', paired: true, last_seen: Date.now() - 20e3, transport: 'USB' },
+          { id: 'dev-galaxy', name: 'Galaxy S24', paired: true, last_seen: Date.now() - 3 * 3600e3, transport: 'LAN' },
+        ],
+        notify: { on: true, extracted: true, failed: true, password: true, stopped: true, part: false, phone: false, away: true },
         staging_dir: 'C:\\Users\\you\\Downloads\\Tessura\\Staging',
         extract_dir: 'C:\\Users\\you\\Downloads\\Tessura\\Extracted',
         tools: { seven_zip: 'C:\\Program Files\\7-Zip\\7z.exe', unrar: null, adb: 'C:\\Tessura\\tools\\adb.exe', dir: 'C:\\Tessura\\tools' },

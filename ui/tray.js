@@ -87,7 +87,7 @@ async function refresh() {
     $('#g').textContent = b.group_name;
     switch (b.status) {
       case 'RECEIVING':
-        state = b.transport === 'USB' ? 'Receiving over USB' : 'Receiving over Wi-Fi';
+        state = b.device_name ? `From ${b.device_name}` : b.transport === 'USB' ? 'Receiving over USB' : 'Receiving over Wi-Fi';
         tone = 'busy';
         $('#h').innerHTML = `<strong>${fmtBytes(b.received_bytes)}</strong> of ${fmtBytes(b.total_bytes)} is here`;
         if (rate.bps > 0) {

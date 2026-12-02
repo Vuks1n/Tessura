@@ -84,6 +84,7 @@ const S = {
   phoneSeenAt: 0,
   lastLog: {},
   hidden: false,
+  phoneFilter: null,     // device id, when two or more phones have transfers here
   prevPart: new Map(),     // "batch::part" -> status, to animate only real transitions
   prevBatch: new Map(),    // batch id -> status
   rate: { id: null, bytes: 0, t: 0, bps: 0 },
@@ -144,14 +145,21 @@ function render() {
   renderPair();
   renderSettings();
   renderFooter();
-  notifyTransitions();
   rememberStatuses();
 }
 
+// The phone that was here most recently (within five minutes), if it told us who it is.
+const recentDevice = () => (S.snap?.devices ?? [])
+  .filter((d) => Date.now() - d.last_seen < 5 * 60e3)
+  .sort((a, b) => b.last_seen - a.last_seen)[0];
+
 function phoneLabel() {
-  if (S.usb?.state === 'ready') return S.usb.model || 'Phone';
   const b = selectedBatch();
+  if (b?.device_name) return b.device_name;
+  if (S.usb?.state === 'ready') return S.usb.model || 'Phone';
   if (b && ACTIVE.has(b.status)) return b.transport === 'USB' ? 'Phone on USB' : 'Phone on Wi-Fi';
+  const recent = recentDevice();
+  if (recent) return recent.name || 'Phone';
   if (Date.now() - S.phoneSeenAt < 5 * 60e3) return 'Phone';
   return null;
 }
@@ -168,9 +176,9 @@ function renderStatus() {
   } else if (S.usb?.state === 'ready') {
     state = 'ready';
     label = `${S.usb.model || 'Phone'} on USB`;
-  } else if (Date.now() - S.phoneSeenAt < 5 * 60e3) {
+  } else if (recentDevice() || Date.now() - S.phoneSeenAt < 5 * 60e3) {
     state = 'ready';
-    label = 'Phone connected';
+    label = `${recentDevice()?.name || 'Phone'} connected`;
   } else if (S.usb?.state === 'unauthorized') {
     state = 'warn';
     label = 'Allow USB debugging';
@@ -182,9 +190,23 @@ function renderStatus() {
 
 function renderRail() {
   const rail = $('#rail');
-  const list = [...S.snap.batches].reverse();
-  $('.recv').classList.toggle('is-empty', list.length === 0);
+  const all = [...S.snap.batches].reverse();
+  $('.recv').classList.toggle('is-empty', all.length === 0);
   rail.replaceChildren(el('div', { class: 'h' }, 'Transfers'));
+  const phones = new Map(all.filter((b) => b.device_id).map((b) => [b.device_id, b.device_name || 'Phone']));
+  if (phones.size < 2 || !phones.has(S.phoneFilter)) S.phoneFilter = null;
+  if (phones.size >= 2) {
+    const pick = (id) => {
+      S.phoneFilter = id;
+      const first = all.find((b) => !id || b.device_id === id);
+      if (first) S.selected = first.batch_id;
+      render();
+    };
+    rail.append(el('div', { class: 'phone-filter', role: 'group', 'aria-label': 'Show transfers from' },
+      el('button', { class: 'chip', 'aria-pressed': String(!S.phoneFilter), onclick: () => pick(null) }, 'All'),
+      [...phones].map(([id, name]) => el('button', { class: 'chip', 'aria-pressed': String(S.phoneFilter === id), onclick: () => pick(id) }, name))));
+  }
+  const list = S.phoneFilter ? all.filter((b) => b.device_id === S.phoneFilter) : all;
   for (const b of list) {
     const d = describe(b);
     const minis = b.parts.slice(0, 12).map((p) => {
@@ -195,7 +217,9 @@ function renderRail() {
       class: 'rail-item',
       'aria-current': String(b.batch_id === S.selected),
       onclick: () => { S.selected = b.batch_id; S.checked.clear(); S.showParts = false; render(); },
-    }, el('b', {}, b.group_name), el('small', { 'data-tone': d.tone }, el('span', { class: 'mini' }, minis), d.label)));
+    }, el('b', {}, b.group_name),
+      phones.size >= 2 && !S.phoneFilter && b.device_name ? el('small', { class: 'from' }, b.device_name) : null,
+      el('small', { 'data-tone': d.tone }, el('span', { class: 'mini' }, minis), d.label)));
   }
 }
 
@@ -292,7 +316,14 @@ function renderScene() {
 
   const prevB = S.prevBatch.get(b.batch_id);
   const won = (s) => s === 'EXTRACTED' || (s === 'COMPLETED' && !b.auto_extract);
-  if (prevB !== undefined && prevB !== b.status && won(b.status) && !won(prevB)) winAll(shown.map((p) => tiles.els.get(p.part_name)));
+  // The phone launches its rocket when the PC has the last part; it lands here at that same moment.
+  const allIn = (s) => ['READY_TO_EXTRACT', 'EXTRACTING', 'EXTRACTED', 'COMPLETED'].includes(s);
+  if (prevB !== undefined && prevB !== b.status) {
+    const els = shown.map((p) => tiles.els.get(p.part_name));
+    const wonNow = won(b.status) && !won(prevB);
+    if (prevB === 'RECEIVING' && allIn(b.status)) rocketLand(() => wonNow && winAll(els));
+    else if (wonNow) winAll(els);
+  }
 
   $('#mosaic-cap').textContent = '';
 }
@@ -310,88 +341,38 @@ function rememberStatuses() {
   }
 }
 
-// --- notifications ----------------------------------------------------------
+// --- notification settings (the notifications themselves are sent from Rust) ---
 
-// [key, label, hint, on by default]
+// [key, label, hint]
 const NOTIFY = [
-  ['extracted', 'Transfer extracted', 'Everything arrived and unpacked', true],
-  ['failed', 'A part failed', 'Checksum error, the phone needs to resend', true],
-  ['password', 'Password needed', 'An archive is encrypted', true],
-  ['stopped', 'Transfer stopped', 'Connection dropped or stopped on the PC', true],
-  ['part', 'Each part received', 'One per verified part; can get chatty', false],
-  ['phone', 'Phone connected', 'When your phone links over USB or Wi-Fi', false],
-  ['away', "Only when you're not looking", 'Skip them while Tessura is in front', true],
+  ['extracted', 'Transfer extracted', 'Everything arrived and unpacked'],
+  ['failed', 'A part failed', 'Checksum error, the phone needs to resend'],
+  ['password', 'Password needed', 'An archive is encrypted'],
+  ['stopped', 'Transfer stopped', 'Connection dropped, or cancelled on the phone'],
+  ['part', 'Each part received', 'One per verified part; can get chatty'],
+  ['phone', 'Phone connected', 'When a phone links over USB or Wi-Fi'],
+  ['away', "Only when you're not looking", 'Skip them while Tessura is in front'],
 ];
-const prefs = {
-  on: true,
-  ...Object.fromEntries(NOTIFY.map(([k, , , d]) => [k, d])),
-  ...JSON.parse(localStorage.getItem('tessura.notify') || '{}'),
-};
-const savePrefs = () => localStorage.setItem('tessura.notify', JSON.stringify(prefs));
-const lastSent = new Map();
-const OPEN = { label: 'Open Tessura', cmd: 'open_main_from_tray' };
-const tilesOf = (b) => b.parts.map((p) => (p.status === 'CORRUPT' ? 'x' : p.status === 'VERIFIED' || b.status === 'EXTRACTED' ? 'f' : ''));
 
-function notify(kind, toast, { force = false, throttleKey = null, throttleMs = 0 } = {}) {
-  if (!force) {
-    if (!prefs.on || !prefs[kind]) return;
-    if (prefs.away && !S.hidden && document.hasFocus()) return;
-    if (throttleKey) {
-      if (Date.now() - (lastSent.get(throttleKey) || 0) < throttleMs) return;
-      lastSent.set(throttleKey, Date.now());
-    }
-  }
-  call('show_toast', { toast }).catch(() => {});
-}
-
-// Same "only real transitions" rule as the animations: nothing fires for what was already true at launch.
-function notifyTransitions() {
-  for (const b of S.snap.batches) {
-    const g = esc(b.group_name);
-    const prevB = S.prevBatch.get(b.batch_id);
-    if (prevB !== undefined && prevB !== b.status) {
-      if (b.status === 'EXTRACTED') {
-        notify('extracted', { tone: 'ok', title: `<strong>${g}</strong> is extracted and ready to play`, tiles: tilesOf(b),
-          actions: [{ label: 'Open folder', cmd: 'reveal', args: { path: b.extract_dir }, solid: true }, OPEN] });
-      } else if (b.status === 'COMPLETED' && !b.auto_extract) {
-        notify('extracted', { tone: 'ok', title: `All parts of <strong>${g}</strong> arrived`, tiles: tilesOf(b), actions: [{ ...OPEN, solid: true }] });
-      } else if (b.status === 'PASSWORD_REQUIRED' || b.status === 'WRONG_PASSWORD') {
-        notify('password', { tone: 'warn', title: `<strong>${g}</strong> needs its password`, actions: [{ ...OPEN, label: 'Type password', solid: true }] });
-      } else if (b.status === 'STOPPED') {
-        notify('stopped', { tone: 'warn', title: `<strong>${g}</strong> stopped`, sub: `${fmtBytes(b.received_bytes)} of ${fmtBytes(b.total_bytes)} received`, actions: [OPEN] });
-      }
-    }
-    const broke = [];
-    for (const p of b.parts) {
-      const prev = S.prevPart.get(`${b.batch_id}::${p.part_name}`);
-      if (prev === undefined || prev === p.status) continue;
-      if (p.status === 'CORRUPT') broke.push(p);
-      if (p.status === 'VERIFIED') notify('part', { tone: 'ok', title: `Part <strong>${pad2(p.part_index)}</strong> of ${g} is in`, tiles: tilesOf(b) });
-    }
-    if (broke.length) {
-      notify('failed', {
-        tone: 'bad',
-        title: broke.length === 1 ? `<strong>Part ${pad2(broke[0].part_index)}</strong> of ${g} failed its checksum` : `<strong>${broke.length} parts</strong> of ${g} failed their checksum`,
-        tiles: tilesOf(b),
-        actions: [{ label: 'Get it again', cmd: 'resend_corrupt', args: { batchId: b.batch_id }, solid: true }, OPEN],
-      });
-    }
-  }
+function renderNotifySettings() {
+  const prefs = S.snap.notify ?? {};
+  $('#notify-on').setAttribute('aria-checked', String(Boolean(prefs.on)));
+  $('#notify-list').querySelectorAll('.tg').forEach((t) => {
+    t.setAttribute('aria-checked', String(Boolean(prefs[t.dataset.k])));
+    t.disabled = !prefs.on;
+  });
 }
 
 function wireNotifySettings() {
-  const list = $('#notify-list');
-  const sync = () => {
-    $('#notify-on').setAttribute('aria-checked', String(prefs.on));
-    list.querySelectorAll('.tg').forEach((t) => { t.setAttribute('aria-checked', String(Boolean(prefs[t.dataset.k]))); t.disabled = !prefs.on; });
+  const flip = async (key) => {
+    await call('set_pref', { key, value: !(S.snap?.notify ?? {})[key] });
+    scheduleRefresh(0);
   };
-  list.replaceChildren(...NOTIFY.map(([k, label, hint]) => el('div', { class: 'notify-opt' },
+  $('#notify-list').replaceChildren(...NOTIFY.map(([k, label, hint]) => el('div', { class: 'notify-opt' },
     el('span', {}, label, el('small', {}, hint)),
-    el('button', { class: 'tg', role: 'switch', 'aria-label': label, 'data-k': k, onclick: () => { prefs[k] = !prefs[k]; savePrefs(); sync(); } }))));
-  $('#notify-on').addEventListener('click', () => { prefs.on = !prefs.on; savePrefs(); sync(); });
-  $('#notify-test').addEventListener('click', () => notify('extracted',
-    { tone: 'ok', title: '<strong>Test</strong>: this is how a finished transfer looks', tiles: ['f', 'f', 'f'] }, { force: true }));
-  sync();
+    el('button', { class: 'tg', role: 'switch', 'aria-label': label, 'data-k': k, onclick: () => flip(k) }))));
+  $('#notify-on').addEventListener('click', () => flip('on'));
+  $('#notify-test').addEventListener('click', () => call('test_toast'));
 }
 
 // --- movers: parts travelling along the light ----------------------------
@@ -458,6 +439,25 @@ function partBroke(t) {
   const [x, y] = centerOf(t);
   setTimeout(() => particles(x, y + 10, 9, 'fall'), 120);
 }
+function rocketLand(done) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return done();
+  const r = el('div', { class: 'rocket land', html: '<div class="nose"></div><div class="seg"></div><div class="seg"></div><div class="fins"></div><div class="flame"></div>' });
+  $('#scene').append(r);
+  let landed = false;
+  const land = () => {
+    if (landed) return;
+    landed = true;
+    r.remove();
+    flash('win');
+    const m = $('#mosaic').getBoundingClientRect();
+    const s = $('#scene').getBoundingClientRect();
+    particles(m.left - s.left + 20, m.top - s.top + m.height / 2, 22, 'burst');
+    done();
+  };
+  r.addEventListener('animationend', (e) => e.target === r && land());
+  setTimeout(land, 1100); // if animations are throttled (window in the background), still finish
+}
+
 function winAll(list) {
   list.forEach((t, i) => setTimeout(() => t && restart(t, 'won'), i * 110));
   setTimeout(() => {
@@ -629,6 +629,29 @@ function renderPair() {
   const svg = $('#qr');
   svg.setAttribute('viewBox', `0 0 ${n} ${n}`);
   svg.innerHTML = `<path d="${d}" fill="#05070d"/>`;
+
+  const devices = [...(S.snap.devices ?? [])].sort((a, b) => b.last_seen - a.last_seen);
+  $('#phones-block').hidden = devices.length === 0;
+  $('#phones').replaceChildren(...devices.map((d) => el('li', {},
+    el('div', {},
+      el('b', {}, d.name || 'Phone'),
+      el('small', {}, `${d.paired ? 'Has its own key' : d.transport === 'USB' ? 'Seen over USB' : 'Using the shared code'} · ${seenAgo(d.last_seen)}`)),
+    el('button', { class: 'chip ghost', onclick: () => forgetPhone(d) }, 'Remove'))));
+}
+
+const seenAgo = (ms) => {
+  const sec = (Date.now() - ms) / 1000;
+  return sec < 90 ? 'here now' : sec < 3600 ? `${Math.round(sec / 60)} min ago` : sec < 86400 ? `${Math.round(sec / 3600)} h ago` : new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+};
+
+async function forgetPhone(d) {
+  const ok = await confirmDialog(
+    d.paired ? `${d.name || 'This phone'} will have to scan the code again before it can send. Other phones are not affected.`
+      : `${d.name || 'This phone'} is taken off the list. It can still connect over USB.`,
+    `Remove ${d.name || 'this phone'}?`, 'Remove', { danger: d.paired });
+  if (!ok) return;
+  await call('forget_device', { deviceId: d.id });
+  scheduleRefresh(0);
 }
 
 function renderSettings() {
@@ -643,6 +666,7 @@ function renderSettings() {
     row('UnRAR', t.unrar, 'Optional. Gives the most precise broken-part reports for .rar.'),
     row('ADB', t.adb, 'Not found. Needed for the USB cable connection.'));
   $('#set-tools-dir').textContent = t.dir ? `Drop helpers into ${t.dir}` : '';
+  renderNotifySettings();
 }
 
 function renderFooter() {
@@ -786,7 +810,7 @@ function wire() {
 
   $('#pair-speed').addEventListener('click', (e) => speedTest(e.currentTarget, '#pair-note'));
   $('#pair-rotate').addEventListener('click', async () => {
-    const ok = await confirmDialog('Phones paired with the old key will need to scan the new code.', 'Make a new pair key?', 'Make new key');
+    const ok = await confirmDialog('Phones that have their own key keep working. Anything still using the old code has to scan the new one.', 'Make a new pairing code?', 'Make new code');
     if (!ok) return;
     await call('new_pair_key');
     note('#pair-note', 'New key made. Scan the code again on your phone.', 'ok');
@@ -818,19 +842,8 @@ function wire() {
 
   onEvent(({ type, payload }) => {
     switch (type) {
-      case 'window_hidden': S.hidden = true; rays?.pause(); syncMovers(false); break;
-      case 'window_shown': S.hidden = false; rays?.resume(); scheduleRefresh(0); break;
-      case 'client_connected':
-        S.phoneSeenAt = Date.now();
-        notify('phone', { tone: 'ok', title: '<strong>Phone</strong> connected', sub: payload.transport === 'USB' ? 'Over USB' : 'Over Wi-Fi' },
-          { throttleKey: 'phone', throttleMs: 10 * 60e3 });
-        scheduleRefresh();
-        break;
-      case 'part_interrupted':
-        notify('stopped', { tone: 'warn', title: `Connection dropped on <strong>${esc(payload.part_name)}</strong>`, sub: 'The phone can resume where it left off', actions: [OPEN] },
-          { throttleKey: `drop:${payload.batch_id}`, throttleMs: 60e3 });
-        scheduleRefresh();
-        break;
+      case 'client_connected': S.phoneSeenAt = Date.now(); scheduleRefresh(); break;
+      case 'batch_cancelled': toast(`${payload.group_name} was cancelled on the phone.`); scheduleRefresh(0); break;
       case 'toast_ping':
       case 'tray_shown':
       case 'tray_hidden':

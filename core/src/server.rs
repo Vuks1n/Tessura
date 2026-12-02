@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -40,15 +40,36 @@ fn err(code: StatusCode, msg: &str) -> Response {
     (code, Json(json!({ "error": msg }))).into_response()
 }
 
-async fn auth(State(st): State<St>, ConnectInfo(addr): ConnectInfo<SocketAddr>, req: Request, next: Next) -> Response {
+/// Who is calling, when the phone says so (or is known by its own key).
+#[derive(Clone, Default)]
+struct Caller {
+    device_id: Option<String>,
+    device_name: Option<String>,
+}
+
+async fn auth(State(st): State<St>, ConnectInfo(addr): ConnectInfo<SocketAddr>, mut req: Request, next: Next) -> Response {
     let expected = st.token.read().unwrap().clone();
-    let provided = req.headers().get("X-Tessura-Token").and_then(|v| v.to_str().ok());
-    // Loopback without a token = the USB `adb reverse` tunnel (already authorized by USB debugging)
-    // or a local probe from this PC.
-    let ok = expected.is_empty() || (is_loopback(&addr) && provided.is_none()) || provided == Some(expected.as_str());
+    // Read the headers up front: nothing borrowed from the request may live across the await below.
+    let (provided, header_id, device_name) = {
+        let text = |k: &str| req.headers().get(k).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+        // An empty token header counts as no token (the first Android app sends it empty over USB).
+        (text("X-Tessura-Token"), text("X-Tessura-Device-Id"), text("X-Tessura-Device"))
+    };
+    let by_key = provided.as_deref().and_then(|t| st.device_by_key(t));
+    // Accepted: the shared pairing code, a phone's own key, or loopback without a token
+    // (the USB `adb reverse` tunnel, already authorized by USB debugging, or a probe from this PC).
+    let ok = expected.is_empty()
+        || (is_loopback(&addr) && provided.is_none())
+        || provided.as_deref() == Some(expected.as_str())
+        || by_key.is_some();
     if !ok {
         return err(StatusCode::UNAUTHORIZED, "invalid_pairing_token");
     }
+    let device_id = by_key.or(header_id);
+    if let Some(id) = &device_id {
+        st.touch_device(id, device_name.as_deref(), transport_of(&addr));
+    }
+    req.extensions_mut().insert(Caller { device_id, device_name });
     next.run(req).await
 }
 
@@ -58,7 +79,8 @@ pub fn router(state: St) -> Router {
         .route("/api/v1/speedtest/download", get(speed_download))
         .route("/api/v1/speedtest/upload", post(speed_upload))
         .route("/api/v1/batches", get(list_batches).post(create_batch))
-        .route("/api/v1/batches/{batch_id}", get(get_batch))
+        .route("/api/v1/pair", post(pair))
+        .route("/api/v1/batches/{batch_id}", get(get_batch).delete(cancel_batch))
         .route("/api/v1/batches/{batch_id}/extract", post(extract))
         .route("/api/v1/batches/{batch_id}/parts/{part_name}", head(head_part).put(put_part).delete(delete_part))
         .fallback(|| async { err(StatusCode::NOT_FOUND, "not_found") })
@@ -67,9 +89,37 @@ pub fn router(state: St) -> Router {
         .with_state(state)
 }
 
-async fn status(State(st): State<St>, ConnectInfo(addr): ConnectInfo<SocketAddr>) -> Response {
+/// Pairing: a phone that scanned the code trades it for a key of its own.
+async fn pair(State(st): State<St>, ConnectInfo(addr): ConnectInfo<SocketAddr>, Extension(caller): Extension<Caller>, body: Bytes) -> Response {
+    let data: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+    let field = |k: &str| data.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    let Some(id) = field("device_id").or(caller.device_id) else { return err(StatusCode::BAD_REQUEST, "device_id_required") };
+    let name = field("device_name").or(caller.device_name).unwrap_or_else(|| "Phone".into());
+    let key = st.pair_device(&id, &name, transport_of(&addr));
+    Json(json!({ "device_id": id, "device_key": key, "pc_name": pc_name() })).into_response()
+}
+
+async fn cancel_batch(State(st): State<St>, Path(id): Path<String>) -> Response {
+    if !st.cancel_batch(&id) {
+        return err(StatusCode::NOT_FOUND, "batch_not_found");
+    }
+    Json(json!({ "cancelled": true, "batch_id": id })).into_response()
+}
+
+/// A folder name for one phone's incoming parts, so two phones sending the same game never collide.
+fn device_folder(name: &str, id: &str) -> String {
+    let clean: String = name.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')).collect();
+    let short: String = id.chars().filter(|c| c.is_ascii_alphanumeric()).take(4).collect();
+    format!("{} ({short})", if clean.trim().is_empty() { "Phone" } else { clean.trim() })
+}
+
+async fn status(State(st): State<St>, ConnectInfo(addr): ConnectInfo<SocketAddr>, Extension(caller): Extension<Caller>) -> Response {
     let transport = transport_of(&addr);
-    st.emit("client_connected", json!({ "client_ip": addr.ip().to_string(), "transport": transport }));
+    let device_name = caller.device_name.or_else(|| caller.device_id.as_deref().and_then(|id| st.device_name(id)));
+    st.emit(
+        "client_connected",
+        json!({ "client_ip": addr.ip().to_string(), "transport": transport, "device_id": caller.device_id, "device_name": device_name }),
+    );
     let staging = st.staging_root();
     let extract = st.extract_root();
     let free = free_space_bytes(&staging);
@@ -150,7 +200,7 @@ async fn get_batch(State(st): State<St>, Path(id): Path<String>) -> Response {
     }
 }
 
-async fn create_batch(State(st): State<St>, ConnectInfo(addr): ConnectInfo<SocketAddr>, body: Bytes) -> Response {
+async fn create_batch(State(st): State<St>, ConnectInfo(addr): ConnectInfo<SocketAddr>, Extension(caller): Extension<Caller>, body: Bytes) -> Response {
     let data: Value = if body.is_empty() {
         json!({})
     } else {
@@ -170,7 +220,16 @@ async fn create_batch(State(st): State<St>, ConnectInfo(addr): ConnectInfo<Socke
     let action = s("transfer_action").unwrap_or_default().to_uppercase();
     let transfer_action = if action == "CUT" { "CUT" } else { "COPY" }.to_string();
 
-    let staging_dir = st.staging_root().join(&group_name);
+    let device_id = caller.device_id;
+    let device_name = s("device_name")
+        .filter(|n| !n.trim().is_empty())
+        .or(caller.device_name)
+        .or_else(|| device_id.as_deref().and_then(|id| st.device_name(id)));
+    // Phones that identify themselves get their own incoming folder.
+    let staging_dir = match &device_id {
+        Some(id) => st.staging_root().join(device_folder(device_name.as_deref().unwrap_or(""), id)).join(&group_name),
+        None => st.staging_root().join(&group_name),
+    };
     let extract_dir = st.extract_root().join(&group_name);
     if let Err(e) = tokio::fs::create_dir_all(&staging_dir).await {
         return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("cannot_create_staging_dir: {e}"));
@@ -201,6 +260,8 @@ async fn create_batch(State(st): State<St>, ConnectInfo(addr): ConnectInfo<Socke
         corrupt_parts: vec![],
         error_detail: String::new(),
         created_at: now_ms(),
+        device_id,
+        device_name,
     };
     let out = batch.to_json();
     st.batches.lock().unwrap().insert(batch_id, batch);

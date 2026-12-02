@@ -5,15 +5,16 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use indexmap::IndexMap;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::archive_parts::basename;
 use crate::extractor::{ArchiveExtractor, ExtractionOutcome};
+use crate::pairing::generate_token;
 
 pub type EventSink = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PartRecord {
     pub part_name: String,
     pub part_index: u32,
@@ -43,7 +44,7 @@ impl PartRecord {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Batch {
     pub batch_id: String,
     pub group_name: String,
@@ -51,6 +52,8 @@ pub struct Batch {
     pub transfer_action: String,
     pub auto_extract: bool,
     pub delete_parts_on_pc_after_extract: bool,
+    /// Never written to disk: after a restart an encrypted game asks for its password again.
+    #[serde(skip)]
     pub archive_password: Option<String>,
     /// LAN | USB
     pub transport: String,
@@ -63,6 +66,32 @@ pub struct Batch {
     pub corrupt_parts: Vec<String>,
     pub error_detail: String,
     pub created_at: u64,
+    /// Which phone sent it (None for apps that do not identify themselves).
+    #[serde(default)]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub device_name: Option<String>,
+}
+
+/// A phone this PC knows. `key` is that phone's own secret; removing the phone kills only its key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub key: String,
+    pub paired_at: u64,
+    pub last_seen: u64,
+    /// LAN | USB
+    pub transport: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Persisted {
+    #[serde(default)]
+    devices: Vec<Device>,
+    #[serde(default)]
+    batches: Vec<Batch>,
 }
 
 impl Batch {
@@ -108,6 +137,8 @@ impl Batch {
             "received_bytes": ordered.iter().map(|p| p.received_bytes).sum::<u64>(),
             "can_delete_mobile_source": self.can_delete_mobile_source(),
             "created_at": self.created_at,
+            "device_id": self.device_id,
+            "device_name": self.device_name,
             "parts": ordered,
         })
     }
@@ -125,6 +156,9 @@ pub struct ReceiverState {
     pub extractor: ArchiveExtractor,
     pub batches: Mutex<IndexMap<String, Batch>>,
     pub last_speed_mb_s: Mutex<Option<f64>>,
+    pub devices: Mutex<IndexMap<String, Device>>,
+    /// Where batches and phones are remembered between launches (None = memory only).
+    persist_path: Option<PathBuf>,
     events: EventSink,
 }
 
@@ -135,23 +169,172 @@ impl ReceiverState {
         token: String,
         tools_dir: Option<PathBuf>,
         events: Option<EventSink>,
+        persist_path: Option<PathBuf>,
     ) -> Arc<Self> {
         let _ = std::fs::create_dir_all(&staging_root);
         let _ = std::fs::create_dir_all(&extract_root);
+        let saved: Persisted = persist_path
+            .as_ref()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let mut batches = IndexMap::new();
+        for mut b in saved.batches {
+            // Whatever was mid-flight when the app closed continues from what is on disk.
+            for p in b.parts.values_mut().filter(|p| p.status != "VERIFIED" && p.status != "CORRUPT") {
+                p.status = "PENDING".into();
+                p.received_bytes = std::fs::metadata(b.staging_dir.join(&p.part_name)).map(|m| m.len()).unwrap_or(0);
+            }
+            if b.status == "EXTRACTING" {
+                b.status = "READY_TO_EXTRACT".into();
+            }
+            batches.insert(b.batch_id.clone(), b);
+        }
         Arc::new(Self {
             staging_root: RwLock::new(staging_root),
             extract_root: RwLock::new(extract_root),
             token: RwLock::new(token),
             extractor: ArchiveExtractor::new(tools_dir.clone()),
             tools_dir,
-            batches: Mutex::new(IndexMap::new()),
+            batches: Mutex::new(batches),
             last_speed_mb_s: Mutex::new(None),
+            devices: Mutex::new(saved.devices.into_iter().map(|d| (d.id.clone(), d)).collect()),
+            persist_path,
             events: events.unwrap_or_else(|| Arc::new(|_, _| {})),
         })
     }
 
     pub fn emit(&self, kind: &str, payload: Value) {
+        // Every state change announces itself, so this is the one place that saves.
+        if !matches!(kind, "extraction_log" | "part_progress" | "client_connected" | "speedtest_completed") {
+            self.save();
+        }
         (self.events)(kind, payload);
+    }
+
+    fn save(&self) {
+        let Some(path) = &self.persist_path else { return };
+        let data = Persisted {
+            devices: self.devices.lock().unwrap().values().cloned().collect(),
+            batches: self.batches.lock().unwrap().values().cloned().collect(),
+        };
+        let Ok(bytes) = serde_json::to_vec_pretty(&data) else { return };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // write-then-rename, so a crash mid-save cannot leave a half-written file
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+
+    /// After a restart: finish extractions that were cut off. Call once at startup.
+    pub fn resume_interrupted(self: &Arc<Self>) {
+        let ids: Vec<String> = self
+            .batches
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|b| b.status == "READY_TO_EXTRACT" && b.all_verified())
+            .map(|b| b.batch_id.clone())
+            .collect();
+        for id in ids {
+            self.spawn_extraction(id, None);
+        }
+    }
+
+    // ----------------------------------------------------------------- phones
+
+    /// Give a phone its own key (pairing). Pairing again replaces the old key.
+    pub fn pair_device(&self, id: &str, name: &str, transport: &str) -> String {
+        let key = generate_token();
+        let now = now_ms();
+        {
+            let mut d = self.devices.lock().unwrap();
+            let paired_at = d.get(id).map(|x| x.paired_at).filter(|t| *t > 0).unwrap_or(now);
+            d.insert(
+                id.to_string(),
+                Device { id: id.into(), name: name.into(), key: key.clone(), paired_at, last_seen: now, transport: transport.into() },
+            );
+        }
+        self.emit("devices_changed", json!({ "device_id": id }));
+        key
+    }
+
+    pub fn device_by_key(&self, key: &str) -> Option<String> {
+        if key.is_empty() {
+            return None;
+        }
+        self.devices.lock().unwrap().values().find(|d| d.key == key).map(|d| d.id.clone())
+    }
+
+    /// Note that a phone was just here. Phones seen over USB or with the shared code are listed too.
+    pub fn touch_device(&self, id: &str, name: Option<&str>, transport: &str) {
+        let is_new = {
+            let mut d = self.devices.lock().unwrap();
+            let is_new = !d.contains_key(id);
+            let e = d.entry(id.to_string()).or_insert_with(|| Device {
+                id: id.into(),
+                name: String::new(),
+                key: String::new(),
+                paired_at: 0,
+                last_seen: 0,
+                transport: transport.into(),
+            });
+            e.last_seen = now_ms();
+            e.transport = transport.into();
+            if let Some(n) = name.filter(|n| !n.is_empty()) {
+                e.name = n.into();
+            }
+            is_new
+        };
+        if is_new {
+            self.emit("devices_changed", json!({ "device_id": id }));
+        }
+    }
+
+    pub fn device_name(&self, id: &str) -> Option<String> {
+        self.devices.lock().unwrap().get(id).map(|d| d.name.clone()).filter(|n| !n.is_empty())
+    }
+
+    /// Remove one phone: its key stops working, the others are untouched.
+    pub fn forget_device(&self, id: &str) -> bool {
+        let removed = self.devices.lock().unwrap().shift_remove(id).is_some();
+        if removed {
+            self.emit("devices_changed", json!({ "device_id": id }));
+        }
+        removed
+    }
+
+    /// For the UI: never includes the keys.
+    pub fn devices_json(&self) -> Vec<Value> {
+        self.devices
+            .lock()
+            .unwrap()
+            .values()
+            .map(|d| json!({
+                "id": d.id, "name": d.name, "paired": !d.key.is_empty(),
+                "paired_at": d.paired_at, "last_seen": d.last_seen, "transport": d.transport,
+            }))
+            .collect()
+    }
+
+    /// The phone cancelled: drop the batch and what it staged (extracted files are kept).
+    pub fn cancel_batch(&self, batch_id: &str) -> bool {
+        let Some(batch) = self.batches.lock().unwrap().shift_remove(batch_id) else { return false };
+        if batch.status == "EXTRACTING" {
+            self.extractor.cancel_active();
+        }
+        for name in batch.parts.keys() {
+            let _ = std::fs::remove_file(batch.staging_dir.join(name));
+        }
+        let _ = std::fs::remove_dir(&batch.staging_dir);
+        self.emit(
+            "batch_cancelled",
+            json!({ "batch_id": batch_id, "group_name": batch.group_name, "device_name": batch.device_name }),
+        );
+        true
     }
 
     pub fn staging_root(&self) -> PathBuf {
