@@ -22,12 +22,24 @@ restart, a folder per phone, and tray mode that lets go of WebView2.
   Old RAR4 archives only notice a wrong password late, so that is the likely way to hit it.
 - **Unpacking does not start while parts are still arriving.** It would save time, not space.
 
-## Android app: left out on purpose
+## Android app
 
-- **Pause / Cancel buttons inside the progress notification.** The notification shows live
-  progress; the buttons need a broadcast receiver wired into the keep-alive service.
-- **Urbanist font.** The app uses the system font; drop `urbanist.ttf` into `res/font` and set a
-  `Typography` in `ui/theme/TessuraTheme.kt`.
+Rewritten as a general download manager (any file, queues, folders, batch add, pick several and
+send) in the third-pass design. The source has never been compiled here; the Codespace does that.
+
+Left out on purpose:
+
+- **Speed limit and connections apply to downloads added afterwards.** A running download keeps
+  the values it started with.
+- **A schedule can start a few minutes late** while the phone is in deep sleep. Android only
+  allows exact alarms with an extra permission that Google Play restricts.
+- **A queue only wakes up by itself while its "waiting" notification is showing.** If the phone
+  restarts, or the app is force-stopped, open Tessura once and the queue is armed again.
+- **The rocket on the phone** from the second design is gone; the PC still plays its landing.
+  The phone shows short dashes travelling to the PC, and the tiles turn green part by part.
+- **Pause / Cancel buttons inside the progress notification**, swipe actions on rows, drag to
+  reorder a queue, per-site settings, and a built-in browser.
 - **Merging differently named parts of one game** ("subnautica.part1" + "sub.part2"). Parts are
   grouped by the name in the file name; two different names are two games.
-- Drag to reorder the queue. Games send in the order they finish downloading.
+- **Installing an APK from the Open button.** Open hands the file to another app; installing
+  needs one more permission.

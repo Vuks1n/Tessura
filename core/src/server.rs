@@ -278,7 +278,8 @@ async fn create_batch(State(st): State<St>, ConnectInfo(addr): ConnectInfo<Socke
         batch_id: batch_id.clone(),
         group_name,
         transfer_action,
-        auto_extract: b("auto_extract", true),
+        // plain files are saved as they are: there is nothing to extract
+        auto_extract: b("auto_extract", true) && !b("plain_files", false),
         delete_parts_on_pc_after_extract: b("delete_parts_on_pc_after_extract", false),
         archive_password: s("archive_password").filter(|p| !p.is_empty()),
         transport: s("transport").unwrap_or_else(|| transport_of(&addr).into()),
@@ -293,6 +294,7 @@ async fn create_batch(State(st): State<St>, ConnectInfo(addr): ConnectInfo<Socke
         device_name,
         low_space: false,
         files_checked: 0,
+        plain_files: b("plain_files", false),
     };
     let out = batch.to_json();
     st.batches.lock().unwrap().insert(batch_id, batch);
@@ -453,6 +455,7 @@ async fn put_part(
     };
 
     let mut auto_extract = false;
+    let mut save_plain = false;
     let (code, body) = {
         let mut b = st.batches.lock().unwrap();
         let Some(batch) = b.get_mut(&id) else { return err(StatusCode::NOT_FOUND, "batch_not_found") };
@@ -488,6 +491,7 @@ async fn put_part(
                 auto_extract = true;
             } else {
                 batch.status = "COMPLETED".into();
+                save_plain = batch.plain_files;
             }
         }
         (
@@ -499,6 +503,9 @@ async fn put_part(
             }),
         )
     };
+    if save_plain {
+        st.save_plain_files(&id);
+    }
     st.emit("part_verified", json!({ "batch_id": id, "part_name": name, "sha256": digest }));
     if auto_extract {
         // Extraction runs off the request so multi-hour jobs never time out the phone's upload socket.

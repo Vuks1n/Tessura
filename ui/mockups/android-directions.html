@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tessura phone app: three looks</title>
+<style>
+@font-face { font-family: "Urbanist"; font-weight: 100 900; font-display: swap; src: url("../fonts/urbanist-latin.woff2") format("woff2"); }
+:root { --text: #eceef2; --text-2: #a3a9b5; --text-3: #7d8493; --ok: #7fd3a8; --warn: #e9be72; --ice: #9cc4ff; --hi: #dcebff;
+  --ease: cubic-bezier(.16,1,.3,1); --mono: "Cascadia Mono", Consolas, ui-monospace, monospace; color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #020308; color: var(--text); font: 400 13px/1.4 "Urbanist", "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+.wrap { display: flex; gap: 28px; justify-content: center; flex-wrap: wrap; padding: 24px 16px 40px; }
+figure { margin: 0; width: 312px; }
+figcaption { margin: 0 4px 12px; } figcaption b { font-size: 17px; font-weight: 600; display: block; } figcaption span { color: var(--text-2); }
+.phone { height: 640px; border-radius: 36px; padding: 8px; background: #0d1018; box-shadow: 0 0 0 1px rgba(255,255,255,.08); }
+.scr { position: relative; height: 100%; border-radius: 29px; overflow: hidden; padding: 14px 14px 0; }
+svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+.num { font-variant-numeric: tabular-nums; }
+
+/* ============ A: tile wall. The PC app's mosaic, on the phone. ============ */
+.a { background: #05070d; }
+.a .head { display: flex; align-items: center; justify-content: space-between; height: 40px; color: var(--text-2); font-weight: 600; letter-spacing: .02em; }
+.a h2 { font-size: 25px; line-height: 1.15; font-weight: 300; letter-spacing: -.02em; margin: 10px 0 16px; color: var(--text-2); } .a h2 b { color: var(--text); font-weight: 600; }
+.a .wall { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.tile { position: relative; overflow: hidden; border-radius: 20px; padding: 12px; min-height: 124px; display: flex; flex-direction: column; justify-content: flex-end;
+  background: rgba(150,185,255,.045); box-shadow: inset 0 0 0 1px rgba(170,200,255,.2); transition: transform 160ms var(--ease); }
+.tile:active { transform: scale(.97); }
+.tile::before { content: ""; position: absolute; inset: auto 0 0; height: var(--fill, 0%); background: linear-gradient(180deg, rgba(156,196,255,.34), rgba(90,140,255,.1)); border-top: 1px solid var(--hi); box-shadow: 0 -6px 18px rgba(80,140,255,.45); transition: height 800ms linear; }
+.tile::after { content: ""; position: absolute; top: 0; left: 22%; width: 56%; height: 1px; background: linear-gradient(90deg, transparent, var(--hi), transparent); box-shadow: 0 0 9px 1px rgba(80,140,255,.8); }
+.tile > * { position: relative; }
+.tile .kind { position: absolute; top: 12px; left: 12px; color: var(--ice); }
+.tile .do { position: absolute; top: 8px; right: 8px; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; box-shadow: inset 0 0 0 1px rgba(170,200,255,.35); background: rgba(150,185,255,.08); }
+.tile b { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .tile small { color: var(--text-2); font-size: 12px; }
+.tile.wide { grid-column: span 2; min-height: 132px; } .tile.wide b { font-size: 19px; }
+.tile.full { --fill: 100%; } .tile.full::before { background: rgba(233,237,245,.9); border: 0; box-shadow: none; } .tile.full, .tile.full small, .tile.full .kind { color: #0a1022; }
+.tile.full .do { box-shadow: inset 0 0 0 1px rgba(10,16,34,.35); background: rgba(10,16,34,.08); }
+.tile.sent { --fill: 100%; } .tile.sent::before { background: rgba(127,211,168,.16); border-color: var(--ok); box-shadow: none; } .tile.sent small { color: var(--ok); }
+.parts { display: flex; gap: 4px; margin-bottom: 8px; } .parts i { width: 16px; height: 16px; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.25); } .parts i.f { background: #e9edf5; box-shadow: none; }
+.a .foot { position: absolute; left: 14px; right: 14px; bottom: 14px; display: flex; gap: 9px; }
+.a .foot button { height: 54px; border-radius: 27px; display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 600; background: #0b1020; box-shadow: inset 0 0 0 1px rgba(170,200,255,.3), inset 0 1px 0 rgba(220,235,255,.35); }
+.a .foot .wide { flex: 1; background: #e9edf5; color: #0a1022; box-shadow: none; } .a .foot .rnd { width: 54px; }
+
+/* ============ B: plain tool. Dense, flat, no glow: reads like a real download manager. ============ */
+.b { background: #05070d; padding: 14px 0 0; }
+.b .head { display: flex; align-items: baseline; justify-content: space-between; padding: 6px 16px 10px; } .b .head b { font-size: 20px; font-weight: 600; } .b .head span { color: var(--text-2); font: 12px var(--mono); }
+.b .tabs { display: flex; gap: 18px; padding: 0 16px; border-bottom: 1px solid rgba(255,255,255,.09); color: var(--text-3); font-weight: 600; }
+.b .tabs span { padding: 8px 0 9px; } .b .tabs .on { color: var(--text); box-shadow: inset 0 -2px 0 var(--text); } .b .tabs i { font: normal 11px var(--mono); color: var(--text-3); margin-left: 3px; }
+.b .r { display: grid; grid-template-columns: 38px minmax(0,1fr) auto; gap: 10px; align-items: center; padding: 10px 16px; border-bottom: 1px solid rgba(255,255,255,.06); position: relative; }
+.b .ext { font: 600 10px var(--mono); color: var(--text-2); border: 1px solid rgba(255,255,255,.18); border-radius: 5px; padding: 5px 0; text-align: center; }
+.b .n { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .b .m { font: 11.5px var(--mono); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.b .m .ok { color: var(--ok); } .b .m .w { color: var(--warn); }
+.b .r .p { position: absolute; left: 0; bottom: -1px; height: 2px; background: var(--text); }
+.b .btn { height: 34px; padding: 0 12px; border-radius: 9px; font-weight: 600; font-size: 12.5px; display: flex; align-items: center; gap: 6px; box-shadow: inset 0 0 0 1px rgba(170,200,255,.35), inset 0 1px 0 rgba(220,235,255,.3); background: rgba(150,185,255,.08); }
+.b .btn.ic { width: 34px; padding: 0; justify-content: center; }
+.b .foot { position: absolute; left: 0; right: 0; bottom: 0; height: 60px; display: flex; align-items: center; justify-content: space-around; border-top: 1px solid rgba(255,255,255,.09); background: #080a11; color: var(--text-3); font-size: 11px; font-weight: 600; }
+.b .foot span { display: grid; justify-items: center; gap: 2px; } .b .foot .on { color: var(--text); }
+.b .foot .plus { width: 44px; height: 44px; border-radius: 12px; background: #e9edf5; color: #0a1022; display: grid; place-items: center; }
+
+/* ============ C: deep glass. Your blue picture, taken literally. ============ */
+.c { background: radial-gradient(120% 70% at 50% 0%, #12307e, #071541 45%, #030817 85%); }
+.c .head { display: flex; align-items: center; justify-content: space-between; height: 44px; } .c .head b { font-size: 22px; font-weight: 600; letter-spacing: -.01em; }
+.pane { position: relative; border-radius: var(--r, 22px); background: linear-gradient(180deg, rgba(190,215,255,.1), rgba(190,215,255,.02)); box-shadow: inset 0 0 0 1px rgba(190,215,255,.42); transition: transform 160ms var(--ease), box-shadow 240ms; }
+.pane::before, .pane::after { content: ""; position: absolute; left: 26%; width: 48%; height: 2px; border-radius: 2px; background: linear-gradient(90deg, transparent, #fff, transparent); box-shadow: 0 0 14px 3px rgba(90,150,255,.95); }
+.pane::before { top: -1px; } .pane::after { bottom: -1px; left: 12%; width: 30%; opacity: .7; }
+button.pane:active { transform: scale(.96); box-shadow: inset 0 0 0 1px #fff, inset 0 0 24px rgba(120,170,255,.45); }
+.c .rnd { width: 44px; height: 44px; --r: 50%; display: grid; place-items: center; }
+.c .hero { padding: 16px; margin: 10px 0 12px; } .c .hero b { font-size: 21px; font-weight: 600; } .c .hero small { display: block; color: #b9c9ec; margin: 2px 0 14px; }
+.c .track { height: 6px; border-radius: 6px; background: rgba(190,215,255,.14); } .c .track i { display: block; height: 100%; width: 63%; border-radius: 6px; background: linear-gradient(90deg, #6fa2ff, #fff); box-shadow: 0 0 14px rgba(110,165,255,.9); }
+.c .hero .row { display: flex; justify-content: space-between; align-items: center; margin-top: 14px; color: #b9c9ec; }
+.c .cap { --r: 20px; display: grid; grid-template-columns: 22px minmax(0,1fr) auto; gap: 10px; align-items: center; padding: 11px 12px 11px 14px; margin-bottom: 9px; color: var(--hi); }
+.c .cap b { color: var(--text); font-weight: 600; font-size: 14px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .c .cap small { color: #b9c9ec; font-size: 12px; }
+.c .cap::before { left: 40%; width: 34%; } .c .cap::after { display: none; }
+.c .go { height: 36px; padding: 0 13px; --r: 18px; font-weight: 600; font-size: 12.5px; display: flex; align-items: center; gap: 6px; } .c .go::after { display: none; }
+.c .foot { position: absolute; left: 14px; right: 14px; bottom: 14px; display: flex; gap: 9px; align-items: center; }
+.c .foot .bar { flex: 1; height: 56px; --r: 28px; display: flex; justify-content: space-around; align-items: center; color: #b9c9ec; background: rgba(6,18,60,.86); } .c .foot .bar .on { color: #fff; }
+.c .foot .plus { width: 56px; height: 56px; --r: 50%; display: grid; place-items: center; background: linear-gradient(180deg, rgba(140,185,255,.55), rgba(70,120,255,.3)); }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="zip" viewBox="0 0 24 24"><path d="M6 3h9l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M11 3v2m0 2v2m0 2v2m-1 2h2v3h-2z"/></symbol>
+  <symbol id="vid" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9.500v5l4.500-2.500z"/></symbol>
+  <symbol id="app" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><path d="M16.500 14v5M14 16.500h5"/></symbol>
+  <symbol id="doc" viewBox="0 0 24 24"><path d="M6 3h9l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M9 13l2 2-2 2m4 0h2"/></symbol>
+  <symbol id="pc" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8m-4-4v4"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><path d="M9 6v12m6-12v12"/></symbol>
+  <symbol id="send" viewBox="0 0 24 24"><path d="M5 12h13m0 0l-5-5m5 5l-5 5"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="M12 4v11m0 0l-4.500-4.500M12 15l4.500-4.500M5 20h14"/></symbol>
+  <symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.500m0 13V21m9-9h-2.500M5.500 12H3m15.400-6.400l-1.800 1.800M7.400 16.600l-1.800 1.800m12.800 0l-1.800-1.800M7.400 7.400L5.600 5.600"/></symbol>
+  <symbol id="find" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.500-4.500"/></symbol>
+</svg>
+
+<div class="wrap">
+  <figure>
+    <figcaption><b>A · Tile wall</b><span>The PC app's tiles, on the phone. Every download is a tile that fills with light. White when it is ready to send.</span></figcaption>
+    <div class="phone"><div class="scr a">
+      <div class="head"><span>Tessura</span><span style="display:flex;gap:14px"><svg><use href="#find"/></svg><svg><use href="#gear"/></svg></span></div>
+      <h2><b>2</b> coming down,<br><b>2</b> ready for the PC</h2>
+      <div class="wall">
+        <div class="tile wide" style="--fill:63%"><span class="kind"><svg><use href="#zip"/></svg></span><button class="do" aria-label="Pause"><svg><use href="#pause"/></svg></button>
+          <div class="parts"><i class="f"></i><i></i></div><b>Sekiro</b><small class="num">Part 2 of 2 · 63% · 18.4 MB/s · 4 min</small></div>
+        <div class="tile" style="--fill:6%"><span class="kind"><svg><use href="#vid"/></svg></span><b>gameplay-capture.mp4</b><small>Making room · 1.2 GB</small></div>
+        <div class="tile full"><span class="kind"><svg><use href="#zip"/></svg></span><button class="do" aria-label="Send to PC"><svg><use href="#send"/></svg></button><b>Subnautica</b><small>3 parts · 14.1 GB</small></div>
+        <div class="tile full"><span class="kind"><svg><use href="#app"/></svg></span><button class="do" aria-label="Send to PC"><svg><use href="#send"/></svg></button><b>launcher-setup.apk</b><small>92 MB</small></div>
+        <div class="tile sent"><span class="kind"><svg><use href="#doc"/></svg></span><b>fix-saves.bat</b><small>On DESKTOP-20EFI9V</small></div>
+      </div>
+      <div class="foot"><button class="wide"><svg><use href="#plus"/></svg>Add links</button><button class="rnd" aria-label="PCs"><svg><use href="#pc"/></svg></button></div>
+    </div></div>
+  </figure>
+
+  <figure>
+    <figcaption><b>B · Plain tool</b><span>Flat and dense, no glow. Numbers lined up, file type as a tag. Glass only on the buttons you press.</span></figcaption>
+    <div class="phone"><div class="scr b">
+      <div class="head"><b>Downloads</b><span>↓ 18.4 MB/s</span></div>
+      <div class="tabs"><span class="on">All<i>6</i></span><span>Active<i>2</i></span><span>Done<i>3</i></span><span>On PC<i>1</i></span><span>Queues</span></div>
+      <div class="r"><span class="ext">RAR×2</span><div><div class="n">Sekiro</div><div class="m">6.2 / 9.8 GB · 18.4 MB/s · 4 min</div></div><button class="btn ic" aria-label="Pause"><svg><use href="#pause"/></svg></button><i class="p" style="width:63%"></i></div>
+      <div class="r"><span class="ext">MP4</span><div><div class="n">gameplay-capture.mp4</div><div class="m">making room · 1.2 GB</div></div><button class="btn ic" aria-label="Pause"><svg><use href="#pause"/></svg></button><i class="p" style="width:3%"></i></div>
+      <div class="r"><span class="ext">RAR×3</span><div><div class="n">Subnautica</div><div class="m">14.1 GB · done</div></div><button class="btn"><svg><use href="#send"/></svg>To PC</button></div>
+      <div class="r"><span class="ext">APK</span><div><div class="n">launcher-setup.apk</div><div class="m">92 MB · done</div></div><button class="btn"><svg><use href="#send"/></svg>To PC</button></div>
+      <div class="r"><span class="ext">BAT</span><div><div class="n">fix-saves.bat</div><div class="m"><span class="ok">on DESKTOP-20EFI9V</span> · 2 KB</div></div><span></span></div>
+      <div class="r"><span class="ext">ZIP</span><div><div class="n">soundtrack.zip</div><div class="m"><span class="w">night queue</span> · 02:30 · 640 MB</div></div><span></span></div>
+      <div class="foot"><span class="on"><svg><use href="#down"/></svg>Downloads</span><span><svg><use href="#pc"/></svg>PCs</span><span class="plus"><svg><use href="#plus"/></svg></span><span><svg><use href="#gear"/></svg>Settings</span></div>
+    </div></div>
+  </figure>
+
+  <figure>
+    <figcaption><b>C · Deep glass</b><span>Your blue picture taken literally: deep blue behind, clear panes, bright light on the edges, round buttons.</span></figcaption>
+    <div class="phone"><div class="scr c">
+      <div class="head"><b>Downloads</b><button class="pane rnd" aria-label="Search"><svg><use href="#find"/></svg></button></div>
+      <div class="pane hero"><b>Sekiro</b><small class="num">Part 2 of 2 · 6.2 of 9.8 GB</small><div class="track"><i></i></div>
+        <div class="row"><span class="num">18.4 MB/s · 4 min left</span><button class="pane rnd" aria-label="Pause"><svg><use href="#pause"/></svg></button></div></div>
+      <div class="pane cap"><svg><use href="#vid"/></svg><div><b>gameplay-capture.mp4</b><small>Making room · 1.2 GB</small></div><span></span></div>
+      <div class="pane cap"><svg><use href="#zip"/></svg><div><b>Subnautica</b><small>3 parts · 14.1 GB</small></div><button class="pane go"><svg><use href="#send"/></svg>To PC</button></div>
+      <div class="pane cap"><svg><use href="#app"/></svg><div><b>launcher-setup.apk</b><small>92 MB</small></div><button class="pane go"><svg><use href="#send"/></svg>To PC</button></div>
+      <div class="pane cap"><svg><use href="#doc"/></svg><div><b>fix-saves.bat</b><small style="color:var(--ok)">On DESKTOP-20EFI9V</small></div><span></span></div>
+      <div class="foot"><div class="pane bar"><svg class="on"><use href="#down"/></svg><svg><use href="#pc"/></svg><svg><use href="#gear"/></svg></div><button class="pane plus" aria-label="Add links"><svg><use href="#plus"/></svg></button></div>
+    </div></div>
+  </figure>
+</div>
+</body>
+</html>

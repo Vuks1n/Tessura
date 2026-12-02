@@ -4,29 +4,34 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.tessura.mobile.ui.TessuraMainScreen
-import com.tessura.mobile.ui.TessuraViewModel
 import com.tessura.mobile.ui.theme.TessuraTheme
 
 class MainActivity : ComponentActivity() {
+    /** Text shared into the app from a browser: opens the Add links sheet with it pasted. */
+    private var shared by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        val sharedText = if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            intent.getStringExtra(Intent.EXTRA_TEXT)
-        } else {
-            null
-        }
-
+        // Match the bars to the app: deep blue at the top, the bottom bar's colour below.
+        window.statusBarColor = 0xFF06142A.toInt()
+        window.navigationBarColor = 0xFF080A11.toInt()
+        shared = sharedTextOf(intent)
         setContent {
             TessuraTheme {
-                val vm: TessuraViewModel = viewModel()
-                TessuraMainScreen(
-                    viewModel = vm,
-                    initialSharedUrl = sharedText
-                )
+                TessuraMainScreen(sharedText = shared)
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        shared = sharedTextOf(intent)
+    }
+
+    private fun sharedTextOf(intent: Intent?): String? =
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") intent.getStringExtra(Intent.EXTRA_TEXT) else null
 }

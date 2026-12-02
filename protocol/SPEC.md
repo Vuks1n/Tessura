@@ -85,6 +85,11 @@ keeps the game and asks again later (the Android app retries every minute).
 { "error": "not_enough_space", "group_name": "eldenring", "needed_bytes": 95563022336, "free_space_bytes": 11811160064 }
 ```
 
+A batch created with `"plain_files": true` is not an archive (a video, an app, a script).
+`auto_extract` is ignored for it: once every file is verified the batch becomes `COMPLETED`, the
+files are moved from the incoming folder into the extract folder itself (a taken name gets
+` (2)`), and `extract_dir` points there.
+
 Batch JSON also carries `low_space` (the last extraction freed the parts as it went) and
 `files_checked` (files written whose checksum matched the archive's).
 

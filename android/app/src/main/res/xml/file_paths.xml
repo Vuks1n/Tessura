@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Folders a finished download may be opened from with another app. -->
+<paths>
+    <external-path name="downloads" path="Download/Tessura/" />
+    <external-files-path name="own" path="." />
+    <files-path name="internal" path="." />
+</paths>

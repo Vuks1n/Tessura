@@ -198,11 +198,13 @@ class PcTransferClient(private val deviceId: String = "", deviceName: String = "
         autoExtract: Boolean,
         archivePassword: String?,
         deviceName: String,
+        /** Not an archive: the PC just saves the files where the user can find them. */
+        plainFiles: Boolean,
         onEvent: (SendEvent) -> Unit
     ): BatchSyncOutcome = withContext(Dispatchers.IO) {
         var state = fetchBatch(config, batchId)
         if (state == null) {
-            createBatch(config, batchId, groupName, parts, action, autoExtract, archivePassword, deviceName)
+            createBatch(config, batchId, groupName, parts, action, autoExtract && !plainFiles, archivePassword, deviceName, plainFiles)
             state = fetchBatch(config, batchId) ?: throw IOException("The PC did not accept the transfer")
         }
         for (task in parts) {
@@ -289,7 +291,8 @@ class PcTransferClient(private val deviceId: String = "", deviceName: String = "
         action: TransferAction,
         autoExtract: Boolean,
         archivePassword: String?,
-        deviceName: String
+        deviceName: String,
+        plainFiles: Boolean
     ) {
         val partsJson = JSONArray()
         parts.forEachIndexed { idx, task ->
@@ -308,7 +311,8 @@ class PcTransferClient(private val deviceId: String = "", deviceName: String = "
             .put("auto_extract", autoExtract)
             .put("archive_password", archivePassword ?: JSONObject.NULL)
             .put("transport", config.transport.name)
-            .put("device_name", deviceName) // ignored by PC 2.0; lets a later PC version show the phone's name
+            .put("device_name", deviceName)
+            .put("plain_files", plainFiles) // a video, an app, a script: nothing to unpack
             .put("parts", partsJson)
         exec(
             request(config, "/api/v1/batches").post(body.toString().toRequestBody("application/json".toMediaType())).build()

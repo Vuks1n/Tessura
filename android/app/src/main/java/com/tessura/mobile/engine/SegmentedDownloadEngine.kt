@@ -2,17 +2,23 @@ package com.tessura.mobile.engine
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -24,29 +30,36 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
 /**
- * Tessura Segmented Multi-Connection Download Engine.
+ * Tessura's download engine.
  *
- * Core mechanics (zero external UI bloat):
- *  1. Parallel HTTP Range connections (1..16 streams writing into pre-allocated RandomAccessFile).
- *  2. Dynamic in-flight segment splitting: when a worker finishes its range, it steals half of the
- *     largest remaining segment so slow tail connections never bottleneck completion.
- *  3. Fast Link-Refresh Resume: when a CDN / signed download link expires (401/403/410) for the
- *     exact same file, the user supplies the refreshed URL -> engine verifies matching Content-Length
- *     (and overlaps 4 KB boundary bytes if already partially written) and resumes seamlessly from the
- *     exact persisted byte offsets without restarting!
- *  4. Token-bucket bandwidth limiter, custom User-Agent / Referer / Cookie headers, exponential backoff,
- *     and post-download SHA-256 verification.
- *  5. Emits `onArchiveGroupReadyForPc` as soon as all selected parts of a multi-part archive complete.
+ *  - Several HTTP Range connections per file, writing into one pre-sized file. A connection that
+ *    finishes its range takes half of the largest range still running.
+ *  - A link that expired (401/403/410) can be swapped for a fresh one and the download continues
+ *    from the bytes it already has, after checking that the new link serves the same file.
+ *  - A new download is listed the moment it is added. Asking the link for its name and size,
+ *    reserving the space, downloading and checksumming are separate, visible steps.
+ *  - Queues decide what runs: [pump] starts waiting downloads up to each queue's limit and puts
+ *    running ones back in line when their queue is not allowed to run.
  */
 class SegmentedDownloadEngine(
     private val downloadDir: File,
     private val store: DownloadStateStore,
+    private val queues: () -> List<QueueConfig>,
+    /** May this queue download right now (schedule, Wi-Fi, charger)? */
+    private val mayRun: (QueueConfig) -> Boolean,
     private val onTasksUpdated: (List<DownloadTask>) -> Unit,
-    private val onArchiveGroupReadyForPc: suspend (groupName: String, readyParts: List<DownloadTask>) -> Unit
+    /** Called once a download is complete and checksummed. */
+    private val onTaskFinished: (DownloadTask) -> Unit
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val tasks = LinkedHashMap<String, DownloadTask>()
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    /** The most recent job per download, so a restart waits for the old one to let go of the file. */
+    private val lastJobs = ConcurrentHashMap<String, Job>()
+    private val liveCalls = ConcurrentHashMap<String, MutableSet<Call>>()
+    /** "taskId#segmentId" of ranges a connection is working on. */
+    private val claimed: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val pumpLock = Any()
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -64,173 +77,179 @@ class SegmentedDownloadEngine(
 
     fun snapshotTasks(): List<DownloadTask> = synchronized(tasks) { tasks.values.toList() }
 
+    private fun taskOf(taskId: String): DownloadTask? = synchronized(tasks) { tasks[taskId] }
+
+    private fun replace(task: DownloadTask) {
+        synchronized(tasks) { if (tasks.containsKey(task.taskId)) tasks[task.taskId] = task }
+    }
+
+    fun isRunning(taskId: String): Boolean = activeJobs.containsKey(taskId)
+
     /**
-     * Probe remote URL (HEAD with GET Range: bytes=0-0 fallback), create segmented task, and start.
+     * List a new download right away, under the name in its link. Nothing here touches the
+     * network, so this is safe to call from the UI thread; the real name and size arrive once the
+     * download gets its turn.
      */
     fun enqueueUrl(
         url: String,
-        preferredFileName: String? = null,
         options: DownloadOptions = DownloadOptions(),
         pcRule: PcPostDownloadRule = PcPostDownloadRule()
-    ) {
+    ): String {
+        val taskId = UUID.randomUUID().toString()
+        val name = cleanName(LinkParser.fileNameOf(url))
+        val task = DownloadTask(
+            taskId = taskId,
+            url = url,
+            fileName = name,
+            targetFile = File(downloadDir, name),
+            totalBytes = -1L,
+            supportsRanges = false,
+            etag = null,
+            lastModified = null,
+            partDescriptor = ArchivePartDetector.parse(name),
+            options = options,
+            status = DownloadStatus.PROBING,
+            pcRule = pcRule
+        )
+        synchronized(tasks) { tasks[taskId] = task }
+        publish()
         scope.launch {
-            val probe = probeRemoteFile(url, options)
-            val finalName = preferredFileName?.trim()?.takeIf { it.isNotEmpty() } ?: probe.fileName
-            val targetFile = File(downloadDir, finalName)
-            val taskId = UUID.randomUUID().toString()
-
-            val segments = buildInitialSegments(
-                totalBytes = probe.contentLength,
-                supportsRanges = probe.acceptsRanges,
-                parallelConnections = options.parallelConnections
-            )
-
-            val task = DownloadTask(
-                taskId = taskId,
-                url = url,
-                fileName = finalName,
-                targetFile = targetFile,
-                totalBytes = probe.contentLength,
-                supportsRanges = probe.acceptsRanges,
-                etag = probe.etag,
-                lastModified = probe.lastModified,
-                partDescriptor = ArchivePartDetector.parse(finalName),
-                options = options,
-                status = DownloadStatus.QUEUED,
-                segments = segments.toMutableList(),
-                pcRule = pcRule
-            )
-
-            synchronized(tasks) {
-                tasks[taskId] = task
-            }
             store.upsertTask(task)
-            publish()
-            startOrResume(taskId)
+            pump()
         }
+        return taskId
+    }
+
+    /** Size of the file behind a link, or -1 when the link does not say. For the Add links sheet. */
+    suspend fun sizeOf(url: String): Long = withContext(Dispatchers.IO) {
+        runCatching { probeRemoteFile(url, DownloadOptions(), "probe").contentLength }.getOrDefault(-1L)
     }
 
     /**
-     * Fast Resume when the file is identical on the server/mirror, but the temporary download link changed!
-     * Validates remote Content-Length + boundary byte overlap against existing partial file on phone,
-     * updates the task URL, and resumes from the exact saved segment offsets.
+     * Start what may start and hold back what may not. Call it whenever something changes that
+     * could matter: a download was added or finished, a queue was edited, the clock reached a
+     * schedule time, Wi-Fi or the charger came or went.
+     */
+    fun pump() {
+        synchronized(pumpLock) {
+            val known = queues()
+            val all = snapshotTasks()
+            for (queue in known) {
+                val mine = all.filter { queueIdOf(it, known) == queue.id }
+                val running = mine.filter { activeJobs.containsKey(it.taskId) }
+                if (!mayRun(queue)) {
+                    running.forEach { stopJob(it.taskId, DownloadStatus.QUEUED) }
+                    continue
+                }
+                var free = queue.maxAtOnce.coerceIn(1, 8) - running.size
+                for (task in mine) {
+                    if (free <= 0) break
+                    if (activeJobs.containsKey(task.taskId)) continue
+                    if (task.status == DownloadStatus.QUEUED || task.status == DownloadStatus.PROBING) {
+                        start(task.taskId)
+                        free--
+                    }
+                }
+            }
+        }
+        publish()
+    }
+
+    /** A download whose queue was deleted falls back to the main queue. */
+    private fun queueIdOf(task: DownloadTask, known: List<QueueConfig>): String =
+        if (known.any { it.id == task.options.queueId }) task.options.queueId else QueueConfig.MAIN_ID
+
+    private fun start(taskId: String) {
+        if (activeJobs.containsKey(taskId)) return
+        val previous = lastJobs[taskId]
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            previous?.join()
+            taskOf(taskId)?.let { runTask(it) }
+        }
+        activeJobs[taskId] = job
+        lastJobs[taskId] = job
+        job.invokeOnCompletion {
+            activeJobs.remove(taskId, job)
+            lastJobs.remove(taskId, job)
+            scope.launch { pump() } // a slot is free: let the next one in
+        }
+        job.start()
+    }
+
+    private fun stopJob(taskId: String, to: DownloadStatus) {
+        activeJobs.remove(taskId)?.cancel()
+        liveCalls.remove(taskId)?.forEach { it.cancel() }
+        val task = taskOf(taskId) ?: return
+        if (task.status != DownloadStatus.COMPLETED) {
+            task.status = to
+            task.speedBytesPerSec = 0L
+            store.upsertTask(task)
+        }
+    }
+
+    /** Stop until the user says otherwise. Bytes already here are kept. */
+    fun pause(taskId: String) {
+        stopJob(taskId, DownloadStatus.PAUSED)
+        publish()
+    }
+
+    /** Put a paused, failed or expired download back in line. It starts when its queue has room. */
+    fun resume(taskId: String) {
+        val task = taskOf(taskId) ?: return
+        if (task.status == DownloadStatus.COMPLETED || activeJobs.containsKey(taskId)) return
+        task.errorMessage = null
+        task.status = if (task.segments.isEmpty()) DownloadStatus.PROBING else DownloadStatus.QUEUED
+        store.upsertTask(task)
+        pump()
+    }
+
+    /**
+     * The same file behind a new link: check that the size matches and that 4 KB already on the
+     * phone equals what the new link serves, then continue from where the download stopped.
      */
     fun refreshDownloadLinkAndResume(taskId: String, newUrl: String, onError: (String) -> Unit = {}) {
         scope.launch {
-            val task = synchronized(tasks) { tasks[taskId] } ?: return@launch
-            pause(taskId)
-
+            val task = taskOf(taskId) ?: return@launch
+            stopJob(taskId, DownloadStatus.PAUSED)
             try {
-                val probe = probeRemoteFile(newUrl, task.options)
-                if (task.totalBytes > 0 && probe.contentLength > 0 && probe.contentLength != task.totalBytes) {
-                    onError(
-                        "New link file size (${probe.contentLength} B) does not match existing partial file (${task.totalBytes} B)."
-                    )
-                    return@launch
-                }
-                if (task.downloadedBytes > 0 && !probe.acceptsRanges) {
-                    onError("New link server does not support HTTP Byte-Range resume (Accept-Ranges).")
-                    return@launch
-                }
-
-                // Boundary overlap byte verification (verify 4 KB already on disk matches new link bytes!)
-                if (task.downloadedBytes >= 4096L && task.targetFile.exists()) {
-                    val verifyStart = synchronized(task.segments) {
-                        val firstProgressSeg = task.segments.firstOrNull { it.completedBytes >= 4096L }
-                        firstProgressSeg?.startOffset ?: 0L
-                    }
-                    val ok = verifyOverlapWindow(newUrl, task.options, task.targetFile, verifyStart, 4096)
-                    if (!ok) {
-                        onError("Safety check failed: bytes at new link do not match the already-downloaded file.")
+                if (task.segments.isNotEmpty()) {
+                    val probe = probeRemoteFile(newUrl, task.options, taskId)
+                    if (task.totalBytes > 0 && probe.contentLength > 0 && probe.contentLength != task.totalBytes) {
+                        onError("That link is a different file: its size does not match what is already here.")
                         return@launch
                     }
+                    if (task.downloadedBytes > 0 && !probe.acceptsRanges) {
+                        onError("That link cannot continue a download. Use one from the same site as before.")
+                        return@launch
+                    }
+                    if (task.downloadedBytes >= 4096L && task.targetFile.exists()) {
+                        val verifyStart = synchronized(task.segments) {
+                            task.segments.firstOrNull { it.completedBytes >= 4096L }?.startOffset ?: 0L
+                        }
+                        if (!verifyOverlapWindow(newUrl, task.options, task.targetFile, verifyStart, 4096)) {
+                            onError("That link serves different bytes than the part already downloaded.")
+                            return@launch
+                        }
+                    }
                 }
-
                 task.url = newUrl
                 task.errorMessage = null
-                task.status = DownloadStatus.PAUSED
                 store.upsertTask(task)
-                publish()
-                startOrResume(taskId)
+                resume(taskId)
             } catch (e: Exception) {
-                onError("Failed to validate refreshed link: ${e.message}")
+                onError("Could not check the new link: ${e.message}")
             }
         }
     }
 
-    fun startOrResume(taskId: String) {
-        val task = synchronized(tasks) { tasks[taskId] } ?: return
-        if (activeJobs.containsKey(taskId)) return
-
-        val job = scope.launch {
-            runTask(task)
-        }
-        activeJobs[taskId] = job
-        job.invokeOnCompletion {
-            activeJobs.remove(taskId)
-        }
-    }
-
-    fun pause(taskId: String) {
-        activeJobs.remove(taskId)?.cancel()
-        val task = synchronized(tasks) { tasks[taskId] } ?: return
-        if (task.status != DownloadStatus.COMPLETED) {
-            task.status = DownloadStatus.PAUSED
-            task.speedBytesPerSec = 0L
-            store.upsertTask(task)
-            publish()
-        }
-    }
-
     /**
-     * Immediately stops an active/queued download (cancels all parallel HTTP worker streams)
-     * while preserving downloaded bytes on disk in case the user later chooses to resume or delete.
+     * Take downloads off the list.
+     * @param deleteLocalFile also delete what was downloaded from the phone.
      */
-    fun stop(taskId: String) {
-        activeJobs.remove(taskId)?.cancel()
-        val task = synchronized(tasks) { tasks[taskId] } ?: return
-        if (task.status != DownloadStatus.COMPLETED) {
-            task.status = DownloadStatus.STOPPED
-            task.speedBytesPerSec = 0L
-            task.errorMessage = null
-            store.upsertTask(task)
-            publish()
-        }
-    }
-
-    fun stopAll() {
-        val ids = synchronized(tasks) { tasks.keys.toList() }
-        for (id in ids) {
-            activeJobs.remove(id)?.cancel()
-            synchronized(tasks) { tasks[id] }?.let { t ->
-                if (t.status != DownloadStatus.COMPLETED) {
-                    t.status = DownloadStatus.STOPPED
-                    t.speedBytesPerSec = 0L
-                    store.upsertTask(t)
-                }
-            }
-        }
-        publish()
-    }
-
-    /**
-     * Removes a task from the Tessura download list.
-     * @param deleteLocalFile `true` = Delete (removes from list AND deletes partial/completed file from phone storage);
-     *                        `false` = Remove (removes from list only, keeping the file on phone storage).
-     */
-    fun removeOrDeleteTask(taskId: String, deleteLocalFile: Boolean) {
-        activeJobs.remove(taskId)?.cancel()
-        val removed = synchronized(tasks) { tasks.remove(taskId) }
-        store.deleteTask(taskId)
-        if (deleteLocalFile && removed != null && removed.targetFile.exists()) {
-            runCatching { removed.targetFile.delete() }
-        }
-        publish()
-    }
-
     fun removeOrDeleteTasks(taskIds: Collection<String>, deleteLocalFile: Boolean) {
         for (id in taskIds.toList()) {
             activeJobs.remove(id)?.cancel()
+            liveCalls.remove(id)?.forEach { it.cancel() }
             val removed = synchronized(tasks) { tasks.remove(id) }
             store.deleteTask(id)
             if (deleteLocalFile && removed != null && removed.targetFile.exists()) {
@@ -240,11 +259,11 @@ class SegmentedDownloadEngine(
         publish()
     }
 
-    fun updatePcRuleForTasks(taskIds: Collection<String>, rule: PcPostDownloadRule) {
+    fun updatePcRuleForTasks(taskIds: Collection<String>, rule: (PcPostDownloadRule) -> PcPostDownloadRule) {
         synchronized(tasks) {
             for (id in taskIds) {
                 tasks[id]?.let { t ->
-                    t.pcRule = rule
+                    t.pcRule = rule(t.pcRule)
                     store.upsertTask(t)
                 }
             }
@@ -252,37 +271,68 @@ class SegmentedDownloadEngine(
         publish()
     }
 
-    private suspend fun runTask(task: DownloadTask) {
-        try {
-            task.status = DownloadStatus.DOWNLOADING
-            task.errorMessage = null
-            publish()
+    /** Move downloads to another queue. Running ones go back in line and follow the new queue's rules. */
+    fun setQueue(taskIds: Collection<String>, queueId: String) {
+        for (id in taskIds) {
+            val task = taskOf(id) ?: continue
+            if (task.options.queueId == queueId) continue
+            val wasLive = activeJobs.containsKey(id)
+            if (wasLive) stopJob(id, DownloadStatus.QUEUED)
+            val moved = task.copy(options = task.options.copy(queueId = queueId))
+            replace(moved)
+            store.upsertTask(moved)
+        }
+        pump()
+    }
 
-            if (task.totalBytes > 0 && (!task.targetFile.exists() || task.targetFile.length() != task.totalBytes)) {
-                RandomAccessFile(task.targetFile, "rw").use { raf ->
-                    raf.setLength(task.totalBytes)
+    // ------------------------------------------------------------------ one download, start to finish
+
+    /** Checks for cancellation first, so a paused download never flips back to a running state. */
+    private suspend fun phase(task: DownloadTask, status: DownloadStatus) {
+        currentCoroutineContext().ensureActive()
+        task.status = status
+        task.errorMessage = null
+        publish()
+    }
+
+    private suspend fun runTask(initial: DownloadTask) {
+        var task = initial
+        try {
+            if (task.segments.isEmpty()) task = probeInto(task)
+
+            val needsRoom = task.totalBytes > 0 && (!task.targetFile.exists() || task.targetFile.length() != task.totalBytes)
+            if (needsRoom) {
+                phase(task, DownloadStatus.ALLOCATING)
+                task.targetFile.parentFile?.mkdirs()
+                val missing = task.totalBytes - (if (task.targetFile.exists()) task.targetFile.length() else 0L)
+                val free = (task.targetFile.parentFile ?: downloadDir).usableSpace
+                if (free in 1 until missing) {
+                    throw IOException("Not enough room on this phone: it needs ${missing / 1_048_576} MB more, ${free / 1_048_576} MB is free.")
                 }
+                RandomAccessFile(task.targetFile, "rw").use { raf -> raf.setLength(task.totalBytes) }
             }
 
+            phase(task, DownloadStatus.DOWNLOADING)
             val rateLimiter = BandwidthLimiter(task.options.speedLimitBytesPerSec)
-
+            val running = task
             val progressTicker = scope.launch {
-                var lastBytes = computeDownloadedBytes(task)
+                var lastBytes = computeDownloadedBytes(running)
                 var lastTime = System.currentTimeMillis()
-                while (isActive && task.status == DownloadStatus.DOWNLOADING) {
+                var ticks = 0
+                while (isActive && running.status == DownloadStatus.DOWNLOADING) {
                     delay(600)
-                    val nowBytes = computeDownloadedBytes(task)
+                    val nowBytes = computeDownloadedBytes(running)
                     val nowTime = System.currentTimeMillis()
                     val dtSec = ((nowTime - lastTime).coerceAtLeast(1L)) / 1000.0
-                    task.downloadedBytes = nowBytes
-                    task.speedBytesPerSec = ((nowBytes - lastBytes) / dtSec).toLong().coerceAtLeast(0L)
+                    running.downloadedBytes = nowBytes
+                    running.speedBytesPerSec = ((nowBytes - lastBytes) / dtSec).toLong().coerceAtLeast(0L)
                     lastBytes = nowBytes
                     lastTime = nowTime
-                    store.upsertTask(task)
+                    // Saving every tick would hammer the database; every few seconds is plenty for resume.
+                    if (++ticks % 5 == 0) store.upsertTask(running)
                     publish()
                 }
             }
-
             try {
                 if (!task.supportsRanges || task.totalBytes <= 0L) {
                     downloadSingleStream(task, rateLimiter)
@@ -293,40 +343,76 @@ class SegmentedDownloadEngine(
                 progressTicker.cancel()
             }
 
+            phase(task, DownloadStatus.CHECKING)
             task.downloadedBytes = task.targetFile.length()
             task.speedBytesPerSec = 0L
-
+            store.upsertTask(task)
             val sha = computeFileSha256(task.targetFile)
             task.sha256Hex = sha
             val expected = task.options.expectedChecksumSha256?.trim()?.lowercase()
             if (!expected.isNullOrEmpty() && expected != sha.lowercase()) {
-                task.status = DownloadStatus.FAILED
-                task.errorMessage = "Checksum mismatch (expected ${expected.take(12)}…, got ${sha.take(12)}…)"
-                store.upsertTask(task)
-                publish()
-                return
+                throw IOException("The file does not match its checksum.")
             }
 
+            currentCoroutineContext().ensureActive()
             task.status = DownloadStatus.COMPLETED
             store.upsertTask(task)
             publish()
-
-            checkAndTriggerPcGroupSync(task)
+            onTaskFinished(task)
         } catch (ce: CancellationException) {
             throw ce
         } catch (le: LinkExpiredException) {
+            currentCoroutineContext().ensureActive()
             task.status = DownloadStatus.LINK_EXPIRED
             task.speedBytesPerSec = 0L
-            task.errorMessage = le.message ?: "Download link expired (HTTP ${le.httpCode}). Tap 'Refresh Link' to resume."
+            task.errorMessage = "The link expired."
             store.upsertTask(task)
             publish()
         } catch (e: Exception) {
+            // A paused download's sockets are closed under it; that is not a failure.
+            currentCoroutineContext().ensureActive()
             task.status = DownloadStatus.FAILED
             task.speedBytesPerSec = 0L
-            task.errorMessage = e.message ?: "Download failed"
+            task.errorMessage = e.message ?: "The download stopped."
             store.upsertTask(task)
             publish()
         }
+    }
+
+    /** Ask the link for the real name and size, and turn the placeholder into a full download. */
+    private suspend fun probeInto(task: DownloadTask): DownloadTask {
+        phase(task, DownloadStatus.PROBING)
+        val probe = probeRemoteFile(task.url, task.options, task.taskId)
+        val file = uniqueTarget(cleanName(probe.fileName), task.taskId)
+        val ready = task.copy(
+            fileName = file.name,
+            targetFile = file,
+            totalBytes = probe.contentLength,
+            supportsRanges = probe.acceptsRanges,
+            etag = probe.etag,
+            lastModified = probe.lastModified,
+            partDescriptor = ArchivePartDetector.parse(file.name),
+            segments = buildInitialSegments(probe.contentLength, probe.acceptsRanges, task.options.parallelConnections).toMutableList()
+        )
+        currentCoroutineContext().ensureActive()
+        replace(ready)
+        store.upsertTask(ready)
+        publish()
+        return ready
+    }
+
+    /** A free file name in the download folder: "name (2).ext" when "name.ext" is taken. */
+    private fun uniqueTarget(name: String, ownId: String): File {
+        val taken = synchronized(tasks) { tasks.values.filter { it.taskId != ownId }.map { it.targetFile.absolutePath }.toSet() }
+        val base = name.substringBeforeLast('.', name)
+        val ext = name.substringAfterLast('.', "").let { if (it.isEmpty() || it == name) "" else ".$it" }
+        var candidate = File(downloadDir, name)
+        var n = 2
+        while (candidate.exists() || candidate.absolutePath in taken) {
+            candidate = File(downloadDir, "$base ($n)$ext")
+            n++
+        }
+        return candidate
     }
 
     private suspend fun downloadMultiSegmented(task: DownloadTask, limiter: BandwidthLimiter) = coroutineScope {
@@ -342,56 +428,38 @@ class SegmentedDownloadEngine(
         workers.awaitAll()
     }
 
-    private val claimedSegmentIds = ConcurrentHashMap.newKeySet<Int>()
-
-    /**
-     * Claims an unclaimed incomplete segment, OR dynamically splits the largest in-flight segment (>= 2 MB left)
-     * in half (IDM-style dynamic segment splitting).
-     */
+    /** Take a range nobody is working on, or split the largest one still running (2 MB or more left). */
     private fun claimOrSplitSegment(task: DownloadTask): DownloadSegment? {
         synchronized(task.segments) {
-            val free = task.segments.firstOrNull { !it.isDone && !claimedSegmentIds.contains(it.id) }
+            val free = task.segments.firstOrNull { !it.isDone && !claimed.contains(claimKey(task, it)) }
             if (free != null) {
-                claimedSegmentIds.add(free.id)
+                claimed.add(claimKey(task, free))
                 return free
             }
-
             if (!task.options.dynamicSegmentSplitting) return null
 
-            val largest = task.segments
-                .filter { !it.isDone }
-                .maxByOrNull { it.remainingBytes }
-                ?: return null
-
-            val minSplitThreshold = 2L * 1024L * 1024L // 2 MB minimum to split
-            if (largest.remainingBytes < minSplitThreshold) return null
+            val largest = task.segments.filter { !it.isDone }.maxByOrNull { it.remainingBytes } ?: return null
+            if (largest.remainingBytes < 2L * 1024L * 1024L) return null
 
             val mid = largest.currentOffset + (largest.remainingBytes / 2L)
-            val newEndForOriginal = mid - 1L
             val oldEnd = largest.endOffsetInclusive
-            largest.endOffsetInclusive = newEndForOriginal
+            largest.endOffsetInclusive = mid - 1L
 
             val nextId = (task.segments.maxOfOrNull { it.id } ?: 0) + 1
-            val splitSeg = DownloadSegment(
-                id = nextId,
-                startOffset = mid,
-                currentOffset = mid,
-                endOffsetInclusive = oldEnd
-            )
+            val splitSeg = DownloadSegment(id = nextId, startOffset = mid, currentOffset = mid, endOffsetInclusive = oldEnd)
             task.segments.add(splitSeg)
-            claimedSegmentIds.add(splitSeg.id)
+            claimed.add(claimKey(task, splitSeg))
             return splitSeg
         }
     }
 
-    private suspend fun downloadSegmentWithRetry(
-        task: DownloadTask,
-        seg: DownloadSegment,
-        limiter: BandwidthLimiter
-    ) {
+    private fun claimKey(task: DownloadTask, seg: DownloadSegment): String = "${task.taskId}#${seg.id}"
+
+    private suspend fun downloadSegmentWithRetry(task: DownloadTask, seg: DownloadSegment, limiter: BandwidthLimiter) {
         var attempt = 0
         try {
             while (!seg.isDone) {
+                currentCoroutineContext().ensureActive()
                 try {
                     streamRangeIntoFile(task, seg, limiter)
                 } catch (ce: CancellationException) {
@@ -399,49 +467,53 @@ class SegmentedDownloadEngine(
                 } catch (le: LinkExpiredException) {
                     throw le
                 } catch (ioe: IOException) {
+                    currentCoroutineContext().ensureActive()
                     attempt++
                     if (attempt > task.options.maxRetries) throw ioe
-                    val backoff = task.options.baseRetryDelayMs * (1L shl min(attempt - 1, 4))
-                    delay(backoff)
+                    delay(task.options.baseRetryDelayMs * (1L shl min(attempt - 1, 4)))
                 }
             }
         } finally {
-            claimedSegmentIds.remove(seg.id)
+            claimed.remove(claimKey(task, seg))
         }
     }
 
-    private suspend fun streamRangeIntoFile(
-        task: DownloadTask,
-        seg: DownloadSegment,
-        limiter: BandwidthLimiter
-    ) {
+    /** Run a request that pause and remove can abort mid-transfer. */
+    private inline fun <T> call(taskId: String, request: Request, block: (Response) -> T): T {
+        val call = httpClient.newCall(request)
+        val mine = liveCalls.getOrPut(taskId) { ConcurrentHashMap.newKeySet() }
+        mine.add(call)
+        try {
+            return call.execute().use(block)
+        } finally {
+            mine.remove(call)
+        }
+    }
+
+    private fun requestFor(url: String, options: DownloadOptions): Request.Builder {
+        val builder = Request.Builder().url(url).header("User-Agent", options.customUserAgent)
+        options.referer?.let { builder.header("Referer", it) }
+        options.cookieHeader?.let { builder.header("Cookie", it) }
+        return builder
+    }
+
+    private suspend fun streamRangeIntoFile(task: DownloadTask, seg: DownloadSegment, limiter: BandwidthLimiter) {
         val start = seg.currentOffset
         val end = seg.endOffsetInclusive
         if (start > end) return
 
-        val reqBuilder = Request.Builder()
-            .url(task.url)
-            .header("Range", "bytes=$start-$end")
-            .header("User-Agent", task.options.customUserAgent)
-        task.options.referer?.let { reqBuilder.header("Referer", it) }
-        task.options.cookieHeader?.let { reqBuilder.header("Cookie", it) }
-
-        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-            if (resp.code in listOf(401, 403, 410)) {
-                throw LinkExpiredException(resp.code, "Link expired (HTTP ${resp.code}). Paste refreshed URL to resume.")
-            }
-            if (resp.code != 206 && resp.code != 200) {
-                throw IOException("Unexpected HTTP ${resp.code} on range $start-$end")
-            }
-            val body = resp.body ?: throw IOException("Empty response body")
+        val request = requestFor(task.url, task.options).header("Range", "bytes=$start-$end").build()
+        call(task.taskId, request) { resp ->
+            if (resp.code == 401 || resp.code == 403 || resp.code == 410) throw LinkExpiredException(resp.code)
+            if (resp.code != 206 && resp.code != 200) throw IOException("The server answered HTTP ${resp.code}.")
+            val body = resp.body ?: throw IOException("The server sent nothing.")
             RandomAccessFile(task.targetFile, "rw").use { raf ->
                 raf.seek(seg.currentOffset)
                 val buf = ByteArray(64 * 1024)
                 val stream = body.byteStream()
                 while (seg.currentOffset <= seg.endOffsetInclusive) {
-                    val maxAllowed = (seg.endOffsetInclusive - seg.currentOffset + 1L)
-                        .coerceAtMost(buf.size.toLong())
-                        .toInt()
+                    currentCoroutineContext().ensureActive() // this is what makes pause take effect at once
+                    val maxAllowed = (seg.endOffsetInclusive - seg.currentOffset + 1L).coerceAtMost(buf.size.toLong()).toInt()
                     if (maxAllowed <= 0) break
                     val read = stream.read(buf, 0, maxAllowed)
                     if (read == -1) break
@@ -454,22 +526,17 @@ class SegmentedDownloadEngine(
     }
 
     private suspend fun downloadSingleStream(task: DownloadTask, limiter: BandwidthLimiter) {
-        val reqBuilder = Request.Builder()
-            .url(task.url)
-            .header("User-Agent", task.options.customUserAgent)
-        task.options.referer?.let { reqBuilder.header("Referer", it) }
-        task.options.cookieHeader?.let { reqBuilder.header("Cookie", it) }
-
-        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-            if (resp.code in listOf(401, 403, 410)) {
-                throw LinkExpiredException(resp.code, "Link expired (HTTP ${resp.code}).")
-            }
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-            val body = resp.body ?: throw IOException("Empty body")
+        task.downloadedBytes = 0L
+        call(task.taskId, requestFor(task.url, task.options).build()) { resp ->
+            if (resp.code == 401 || resp.code == 403 || resp.code == 410) throw LinkExpiredException(resp.code)
+            if (!resp.isSuccessful) throw IOException("The server answered HTTP ${resp.code}.")
+            val body = resp.body ?: throw IOException("The server sent nothing.")
+            task.targetFile.parentFile?.mkdirs()
             task.targetFile.outputStream().use { out ->
                 val buf = ByteArray(64 * 1024)
                 val stream = body.byteStream()
                 while (true) {
+                    currentCoroutineContext().ensureActive()
                     val read = stream.read(buf)
                     if (read == -1) break
                     limiter.acquire(read)
@@ -480,39 +547,10 @@ class SegmentedDownloadEngine(
         }
     }
 
-    private suspend fun checkAndTriggerPcGroupSync(completedTask: DownloadTask) {
-        if (!completedTask.pcRule.selectedForPc || completedTask.pcRule.action == TransferAction.NONE) return
-        val groupName = completedTask.partDescriptor?.groupName ?: completedTask.fileName.substringBeforeLast('.')
-
-        val groupSelectedTasks = synchronized(tasks) {
-            tasks.values.filter { t ->
-                val g = t.partDescriptor?.groupName ?: t.fileName.substringBeforeLast('.')
-                g.equals(groupName, ignoreCase = true) && t.pcRule.selectedForPc && t.pcRule.action != TransferAction.NONE
-            }
-        }
-
-        if (groupSelectedTasks.isNotEmpty() && groupSelectedTasks.all { it.status == DownloadStatus.COMPLETED }) {
-            val ordered = groupSelectedTasks.sortedBy { it.partDescriptor?.partNumber ?: 1 }
-            onArchiveGroupReadyForPc(groupName, ordered)
-        }
-    }
-
-    private fun verifyOverlapWindow(
-        newUrl: String,
-        options: DownloadOptions,
-        file: File,
-        offset: Long,
-        length: Int
-    ): Boolean {
+    private fun verifyOverlapWindow(newUrl: String, options: DownloadOptions, file: File, offset: Long, length: Int): Boolean {
         val end = offset + length - 1
-        val reqBuilder = Request.Builder()
-            .url(newUrl)
-            .header("Range", "bytes=$offset-$end")
-            .header("User-Agent", options.customUserAgent)
-        options.referer?.let { reqBuilder.header("Referer", it) }
-        options.cookieHeader?.let { reqBuilder.header("Cookie", it) }
-
-        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+        val request = requestFor(newUrl, options).header("Range", "bytes=$offset-$end").build()
+        httpClient.newCall(request).execute().use { resp ->
             if (resp.code != 206) return false
             val remoteBytes = resp.body?.bytes() ?: return false
             if (remoteBytes.size != length) return false
@@ -525,25 +563,17 @@ class SegmentedDownloadEngine(
         }
     }
 
-    private fun probeRemoteFile(url: String, options: DownloadOptions): RemoteProbeResult {
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .header("Range", "bytes=0-0")
-            .header("User-Agent", options.customUserAgent)
-        options.referer?.let { reqBuilder.header("Referer", it) }
-        options.cookieHeader?.let { reqBuilder.header("Cookie", it) }
-
-        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-            if (!resp.isSuccessful && resp.code != 206) {
-                throw IOException("Probe failed with HTTP ${resp.code}")
-            }
+    private fun probeRemoteFile(url: String, options: DownloadOptions, taskId: String): RemoteProbeResult {
+        val request = requestFor(url, options).header("Range", "bytes=0-0").build()
+        return call(taskId, request) { resp ->
+            if (resp.code == 401 || resp.code == 403 || resp.code == 410) throw LinkExpiredException(resp.code)
+            if (!resp.isSuccessful && resp.code != 206) throw IOException("The link did not answer (HTTP ${resp.code}).")
             val contentRange = resp.header("Content-Range") // e.g. "bytes 0-0/1073741824"
             val totalFromRange = contentRange?.substringAfterLast('/')?.toLongOrNull()
             val totalLen = totalFromRange ?: resp.header("Content-Length")?.toLongOrNull() ?: -1L
             val acceptsRanges = resp.code == 206 || resp.header("Accept-Ranges")?.equals("bytes", true) == true
-            val fileName = extractFileName(resp.header("Content-Disposition"), resp.request.url.encodedPath)
-            return RemoteProbeResult(
-                fileName = fileName,
+            RemoteProbeResult(
+                fileName = extractFileName(resp.header("Content-Disposition"), resp.request.url.encodedPath),
                 contentLength = totalLen,
                 acceptsRanges = acceptsRanges && totalLen > 0,
                 etag = resp.header("ETag"),
@@ -552,11 +582,7 @@ class SegmentedDownloadEngine(
         }
     }
 
-    private fun buildInitialSegments(
-        totalBytes: Long,
-        supportsRanges: Boolean,
-        parallelConnections: Int
-    ): List<DownloadSegment> {
+    private fun buildInitialSegments(totalBytes: Long, supportsRanges: Boolean, parallelConnections: Int): List<DownloadSegment> {
         if (!supportsRanges || totalBytes <= 0L) {
             return listOf(DownloadSegment(0, 0L, 0L, (totalBytes - 1L).coerceAtLeast(0L)))
         }
@@ -573,9 +599,10 @@ class SegmentedDownloadEngine(
     }
 
     private fun computeDownloadedBytes(task: DownloadTask): Long =
-        synchronized(task.segments) {
-            if (task.segments.isEmpty()) task.downloadedBytes
-            else task.segments.sumOf { it.completedBytes }
+        if (!task.supportsRanges || task.totalBytes <= 0L) {
+            task.downloadedBytes
+        } else {
+            synchronized(task.segments) { task.segments.sumOf { it.completedBytes } }
         }
 
     private fun publish() {
@@ -596,21 +623,25 @@ class SegmentedDownloadEngine(
             return md.digest().joinToString("") { "%02x".format(it) }
         }
 
+        /** A name that is safe as a file on the phone and on Windows. */
+        fun cleanName(raw: String): String {
+            val cleaned = raw.map { c -> if (c < ' ' || c in "\\/:*?\"<>|") '_' else c }.joinToString("").trim().trim('.')
+            return cleaned.take(180).ifEmpty { "download.bin" }
+        }
+
         private fun extractFileName(contentDisposition: String?, urlPath: String): String {
             if (!contentDisposition.isNullOrBlank()) {
-                val utf8Match = Regex("""filename\*=UTF-8''([^;\r\n]+)""", RegexOption.IGNORE_CASE)
-                    .find(contentDisposition)
+                val utf8Match = Regex("""filename\*=UTF-8''([^;\r\n]+)""", RegexOption.IGNORE_CASE).find(contentDisposition)
                 if (utf8Match != null) {
-                    return URLDecoder.decode(utf8Match.groupValues[1], "UTF-8")
+                    return runCatching { URLDecoder.decode(utf8Match.groupValues[1], "UTF-8") }.getOrDefault(utf8Match.groupValues[1])
                 }
-                val stdMatch = Regex("""filename="?([^";\r\n]+)"?""", RegexOption.IGNORE_CASE)
-                    .find(contentDisposition)
+                val stdMatch = Regex("""filename="?([^";\r\n]+)"?""", RegexOption.IGNORE_CASE).find(contentDisposition)
                 if (stdMatch != null) {
                     return stdMatch.groupValues[1].trim()
                 }
             }
             val seg = urlPath.substringAfterLast('/').takeIf { it.isNotBlank() } ?: "download.bin"
-            return URLDecoder.decode(seg, "UTF-8")
+            return runCatching { URLDecoder.decode(seg, "UTF-8") }.getOrDefault(seg)
         }
     }
 }
@@ -623,7 +654,7 @@ private data class RemoteProbeResult(
     val lastModified: String?
 )
 
-private class LinkExpiredException(val httpCode: Int, message: String) : IOException(message)
+private class LinkExpiredException(val httpCode: Int) : IOException("The link expired (HTTP $httpCode).")
 
 private class BandwidthLimiter(private val bytesPerSec: Long) {
     private var nextAllowedNano = System.nanoTime()

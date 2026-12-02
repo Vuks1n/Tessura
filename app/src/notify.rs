@@ -113,7 +113,16 @@ fn plan(ctx: &Ctx, kind: &str, p: &Value) -> Option<Planned> {
         "part_verified" => {
             let batch = ctx.state.batch_json(p["batch_id"].as_str()?)?;
             let g = game(&batch);
-            if batch["status"] == "COMPLETED" {
+            if batch["status"] == "COMPLETED" && batch["plain_files"] == true {
+                (
+                    |f| f.extracted,
+                    json!({
+                        "tone": "ok", "title": format!("<strong>{g}</strong> is saved on this PC"), "tiles": tiles(&batch),
+                        "actions": [{ "label": "Open folder", "cmd": "reveal", "args": { "path": batch["extract_dir"] }, "solid": true }, open_action("Open Tessura", false)],
+                    }),
+                    None,
+                )
+            } else if batch["status"] == "COMPLETED" {
                 (|f| f.extracted, json!({ "tone": "ok", "title": format!("All parts of <strong>{g}</strong> arrived"), "tiles": tiles(&batch), "actions": [open_action("Open Tessura", true)] }), None)
             } else {
                 let no = part_no(&batch, p["part_name"].as_str().unwrap_or(""));

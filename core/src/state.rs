@@ -15,6 +15,19 @@ use crate::pairing::{free_space_bytes, generate_token};
 
 pub type EventSink = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
+/// `dir/name`, or `dir/name (2).ext`, `(3)`... when that is taken.
+fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    (2..).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|p| !p.exists()).unwrap_or(first)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PartRecord {
     pub part_name: String,
@@ -78,6 +91,9 @@ pub struct Batch {
     /// Files the last extraction wrote and checked against the archive's checksums.
     #[serde(default)]
     pub files_checked: u64,
+    /// Not an archive (a video, an app, a script): nothing to unpack, the files are just saved.
+    #[serde(default)]
+    pub plain_files: bool,
 }
 
 /// A phone this PC knows. `key` is that phone's own secret; removing the phone kills only its key.
@@ -146,6 +162,7 @@ impl Batch {
             "created_at": self.created_at,
             "low_space": self.low_space,
             "files_checked": self.files_checked,
+            "plain_files": self.plain_files,
             "device_id": self.device_id,
             "device_name": self.device_name,
             "parts": ordered,
@@ -598,6 +615,40 @@ impl ReceiverState {
         };
         self.emit("extraction_finished", payload);
         outcome
+    }
+
+    /// Plain files have nothing to unpack: once they are all verified, move them out of the
+    /// incoming folder to where the user looks for things. A name that is taken gets " (2)".
+    pub fn save_plain_files(&self, batch_id: &str) {
+        let dest = self.extract_root();
+        let _ = std::fs::create_dir_all(&dest);
+        let (staging, names) = {
+            let b = self.batches.lock().unwrap();
+            let Some(batch) = b.get(batch_id) else { return };
+            (batch.staging_dir.clone(), batch.parts.keys().cloned().collect::<Vec<_>>())
+        };
+        let mut saved = 0u64;
+        for name in &names {
+            let from = staging.join(name);
+            let to = free_name(&dest, name);
+            // rename is instant on one drive; across drives it has to be a copy
+            let moved = std::fs::rename(&from, &to).is_ok()
+                || (std::fs::copy(&from, &to).is_ok() && std::fs::remove_file(&from).is_ok());
+            if moved {
+                saved += 1;
+            }
+        }
+        let _ = std::fs::remove_dir(&staging); // only goes if it is empty
+        let payload = {
+            let mut b = self.batches.lock().unwrap();
+            let Some(batch) = b.get_mut(batch_id) else { return };
+            if saved as usize == names.len() {
+                batch.extract_dir = dest;
+            }
+            batch.files_checked = saved;
+            batch.to_json()
+        };
+        self.emit("files_saved", payload);
     }
 
     /// Spawn extraction on a background thread so long extractions never block HTTP handlers.

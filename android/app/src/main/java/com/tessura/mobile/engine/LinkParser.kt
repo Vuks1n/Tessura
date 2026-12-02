@@ -27,9 +27,12 @@ object LinkParser {
         return runCatching { URLDecoder.decode(last, "UTF-8") }.getOrDefault(last)
     }
 
-    /** Same rule as the engine: detected archive name, else the file name without its extension. */
+    /**
+     * What a download is listed under. Parts of one archive share the archive's name; any other
+     * file is its own entry under its full name, so "trailer.mp4" and "trailer.srt" stay apart.
+     */
     fun groupNameOf(fileName: String): String =
-        ArchivePartDetector.parse(fileName)?.groupName ?: fileName.substringBeforeLast('.').ifEmpty { "download" }
+        ArchivePartDetector.parse(fileName)?.groupName ?: fileName.ifEmpty { "download" }
 
     fun group(urls: List<String>): List<ParsedGroup> =
         urls.groupBy { groupNameOf(fileNameOf(it)).lowercase() }.map { (key, list) ->

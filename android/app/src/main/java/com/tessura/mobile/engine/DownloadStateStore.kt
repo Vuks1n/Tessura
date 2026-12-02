@@ -54,6 +54,7 @@ class DownloadStateStore(context: Context) :
             put("cookieHeader", task.options.cookieHeader ?: JSONObject.NULL)
             put("expectedChecksumSha256", task.options.expectedChecksumSha256 ?: JSONObject.NULL)
             put("wifiOnly", task.options.wifiOnly)
+            put("queueId", task.options.queueId)
         }
 
         val segArr = JSONArray()
@@ -75,6 +76,7 @@ class DownloadStateStore(context: Context) :
             put("action", task.pcRule.action.name)
             put("autoExtractOnPc", task.pcRule.autoExtractOnPc)
             put("archivePassword", task.pcRule.archivePassword ?: JSONObject.NULL)
+            put("pcId", task.pcRule.pcId ?: JSONObject.NULL)
         }
 
         writableDatabase.execSQL(
@@ -123,7 +125,8 @@ class DownloadStateStore(context: Context) :
                     referer = optsObj.optString("referer").takeIf { it.isNotEmpty() && it != "null" },
                     cookieHeader = optsObj.optString("cookieHeader").takeIf { it.isNotEmpty() && it != "null" },
                     expectedChecksumSha256 = optsObj.optString("expectedChecksumSha256").takeIf { it.isNotEmpty() && it != "null" },
-                    wifiOnly = optsObj.optBoolean("wifiOnly", false)
+                    wifiOnly = optsObj.optBoolean("wifiOnly", false),
+                    queueId = optsObj.optString("queueId", QueueConfig.MAIN_ID).ifEmpty { QueueConfig.MAIN_ID }
                 )
 
                 val segArr = JSONArray(c.getString(c.getColumnIndexOrThrow("segments_json")))
@@ -145,14 +148,19 @@ class DownloadStateStore(context: Context) :
                     selectedForPc = ruleObj.optBoolean("selectedForPc", true),
                     action = TransferAction.valueOf(ruleObj.optString("action", TransferAction.CUT_TO_PC.name)),
                     autoExtractOnPc = ruleObj.optBoolean("autoExtractOnPc", true),
-                    archivePassword = ruleObj.optString("archivePassword").takeIf { it.isNotEmpty() && it != "null" }
+                    archivePassword = ruleObj.optString("archivePassword").takeIf { it.isNotEmpty() && it != "null" },
+                    pcId = ruleObj.optString("pcId").takeIf { it.isNotEmpty() && it != "null" }
                 )
 
-                val savedStatus = DownloadStatus.valueOf(c.getString(c.getColumnIndexOrThrow("status")))
-                val resumedStatus = if (savedStatus == DownloadStatus.DOWNLOADING || savedStatus == DownloadStatus.PROBING) {
-                    DownloadStatus.PAUSED
-                } else {
-                    savedStatus
+                // Whatever was running when the app closed goes back in line and continues by itself.
+                val savedStatus = runCatching { DownloadStatus.valueOf(c.getString(c.getColumnIndexOrThrow("status"))) }
+                    .getOrDefault(DownloadStatus.PAUSED)
+                val settled = savedStatus == DownloadStatus.FAILED || savedStatus == DownloadStatus.LINK_EXPIRED ||
+                    savedStatus == DownloadStatus.PAUSED || savedStatus == DownloadStatus.COMPLETED
+                val resumedStatus = when {
+                    settled -> savedStatus
+                    segments.isEmpty() -> DownloadStatus.PROBING // the link never answered: ask it again
+                    else -> DownloadStatus.QUEUED
                 }
 
                 result.add(

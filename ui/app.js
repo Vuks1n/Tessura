@@ -56,7 +56,7 @@ function describe(b) {
     case 'READY_TO_EXTRACT':
     case 'EXTRACTING': return { label: 'Extracting', tone: '' };
     case 'EXTRACTED': return { label: 'Extracted', tone: 'ok' };
-    case 'COMPLETED': return { label: 'All parts in', tone: 'ok' };
+    case 'COMPLETED': return { label: b.plain_files ? 'Saved' : 'All parts in', tone: 'ok' };
     case 'CORRUPT_PARTS': {
       const idx = b.corrupt_parts.map((n) => b.parts.find((p) => p.part_name === n)?.part_index).filter(Boolean);
       return { label: idx.length === 1 ? `Part ${pad2(idx[0])}` : `${plural(idx.length || 1, 'part')} broken`, tone: 'bad' };
@@ -529,6 +529,14 @@ function renderHead() {
         actions.push(showParts);
         break;
       case 'COMPLETED':
+        if (b.plain_files) {
+          // a video, an app, a script: nothing to unpack, it was saved as it is
+          h.innerHTML = '<strong>Saved</strong> on this PC';
+          stats.push(`${fmtBytes(b.total_bytes)} in ${esc(b.extract_dir)}`);
+          if (b.transfer_action === 'CUT') stats.push('The phone can delete its copy now');
+          actions.push(button('Open folder', () => call('reveal', { path: b.extract_dir }), { kind: 'solid', ico: 'folder' }));
+          break;
+        }
         h.innerHTML = '<strong>All parts</strong> arrived and check out';
         stats.push(`${plural(b.parts.length, 'part')} · ${fmtBytes(b.total_bytes)}`);
         actions.push(button('Extract now', () => extract(b), { kind: 'solid', ico: 'play' }), showParts);

@@ -14,6 +14,20 @@ There is no Gradle wrapper; use the `gradle` on PATH (8.7). Java 17 and the Andr
 (platform 34, build-tools 34.0.0) were installed by `.devcontainer/setup-android.sh`, which also
 wrote `android/local.properties`. If the SDK is missing, run `bash .devcontainer/setup-android.sh`.
 
+## Before the first build: start from what is on GitHub
+
+The whole phone app was rewritten since the last build. If this Codespace still has old local
+edits under `android/`, they belong to code that no longer exists and will only cause conflicts.
+Set them aside (the stash keeps them recoverable) and take what is on GitHub:
+
+```bash
+git stash -u
+git fetch origin && git reset --hard origin/main
+```
+
+If `git stash` saved anything, or `git log origin/main..HEAD` showed local commits before the
+reset, tell the owner so, in one line.
+
 ## Expect compile errors, and fix them
 
 The Kotlin in `android/` was rewritten without ever being compiled. The first build will very
@@ -26,10 +40,19 @@ likely fail. Fix what the compiler reports and build again until it passes.
   AGP 8.5.2, Kotlin 1.9.24, Compose compiler 1.5.14, Compose BOM 2024.06.00 (Material 3 1.2.x),
   compileSdk 34, minSdk 26. If an API truly does not exist in these versions, replace the call
   with the closest one that does.
-- Where the errors are most likely: `ui/TessuraMainScreen.kt` and `ui/Scene.kt` (Compose calls),
-  then `ui/TessuraViewModel.kt` and `transfer/PcTransferClient.kt`.
-- `LinkParserTest` and `ArchivePartDetectorTest` must pass. If one fails, the code is wrong, not
-  the test, unless the test itself does not compile.
+- Where the errors are most likely, in this order: `ui/Controls.kt`, `ui/MainScreen.kt`,
+  `ui/Sheets.kt`, `ui/Pages.kt` (Compose calls), then `core/TessuraCore.kt` and
+  `engine/SegmentedDownloadEngine.kt`.
+- Typical fixes: an `AnimatedVisibility` called inside a `Box` that sits in a `Column` or `Row`
+  needs to move into its own `@Composable` function; an experimental API needs an `@OptIn`; an
+  icon that does not exist in `material-icons-extended` is swapped for the closest one that does.
+- The look is drawn by hand in `ui/Controls.kt` (`Modifier.glass`, `GlassButton`, `Toggle`,
+  `Underline`, `Tiles`). Do not replace these with stock Material buttons, switches or progress
+  bars to get past an error; fix the call instead.
+- `res/font/hanken_grotesk_*.ttf` and `res/raw/snd_*.mp3` are part of the app. Their licences are
+  in `android/licenses/`.
+- `LinkParserTest`, `ArchivePartDetectorTest` and `QueueConfigTest` must pass. If one fails, the
+  code is wrong, not the test, unless the test itself does not compile.
 
 ## Leave everything else alone
 

@@ -35,14 +35,16 @@ class OvernightKeepAliveService : Service() {
             return START_NOT_STICKY
         }
 
-        val text = intent?.getStringExtra(EXTRA_STATUS) ?: "Downloading & syncing archive to PC…"
+        val text = intent?.getStringExtra(EXTRA_STATUS) ?: "Working…"
+        val awake = intent?.getBooleanExtra(EXTRA_AWAKE, true) ?: true
         val notification = buildNotification(text)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-        acquireLocks()
+        // A queue waiting for its start time needs the process alive, not the CPU and Wi-Fi awake.
+        if (awake) acquireLocks() else releaseLocks()
         return START_STICKY
     }
 
@@ -92,7 +94,8 @@ class OvernightKeepAliveService : Service() {
 
     private fun buildNotification(statusText: String): Notification =
         Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Tessura Active")
+            .setContentTitle("Tessura")
+            .setOnlyAlertOnce(true)
             .setContentText(statusText)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setOngoing(true)
@@ -104,11 +107,13 @@ class OvernightKeepAliveService : Service() {
         private const val ACTION_START = "com.tessura.mobile.START_KEEPALIVE"
         private const val ACTION_STOP = "com.tessura.mobile.STOP_KEEPALIVE"
         private const val EXTRA_STATUS = "status_text"
+        private const val EXTRA_AWAKE = "awake"
 
-        fun start(context: Context, statusText: String) {
+        fun start(context: Context, statusText: String, awake: Boolean = true) {
             val intent = Intent(context, OvernightKeepAliveService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_STATUS, statusText)
+                putExtra(EXTRA_AWAKE, awake)
             }
             runCatching { context.startForegroundService(intent) }
         }

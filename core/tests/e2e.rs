@@ -422,3 +422,31 @@ async fn a_game_that_does_not_fit_is_refused_until_there_is_room() {
     assert!(body["free_space_bytes"].as_u64().unwrap() > 0);
     assert_eq!(h.req(Method::GET, "/api/v1/batches/huge-1", None, &[]).await.0, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plain_files_are_saved_where_the_user_looks_not_left_in_the_incoming_folder() {
+    let h = Harness::new().await;
+    let video = b"not really a video, but any file will do ".repeat(300);
+    // a file of the same name is already there: the new one must not replace it
+    std::fs::create_dir_all(&h.extracted).unwrap();
+    std::fs::write(h.extracted.join("clip.mp4"), b"older file").unwrap();
+    let st = h
+        .create(json!({
+            "batch_id": "plain-1", "group_name": "clip.mp4", "transfer_action": "CUT", "auto_extract": true, "plain_files": true,
+            "parts": [{ "part_name": "clip.mp4", "part_index": 1, "size_bytes": video.len(), "sha256": sha(&video) }]
+        }))
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (s, body) = h.put("/api/v1/batches/plain-1/parts/clip.mp4", &video, &[("X-Offset", "0".into())]).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body["batch_status"], "COMPLETED", "nothing to extract, so it is done once verified");
+    assert_eq!(body["can_delete_mobile_source"], true);
+
+    let b = h.await_batch("plain-1").await;
+    assert_eq!(b["status"], "COMPLETED");
+    assert_eq!(b["plain_files"], true);
+    assert_eq!(b["files_checked"], 1);
+    assert_eq!(std::fs::read(h.extracted.join("clip (2).mp4")).unwrap(), video);
+    assert_eq!(std::fs::read(h.extracted.join("clip.mp4")).unwrap(), b"older file");
+    assert!(!h.staging.join("clip.mp4").exists(), "the emptied incoming folder is removed");
+}

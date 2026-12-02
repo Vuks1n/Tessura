@@ -16,7 +16,7 @@ class Notifier(private val context: Context, private val store: AppStore) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Tessura updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "Finished transfers, failed parts, expired links and lost PCs"
+                description = "Finished downloads, files that reached the PC, and things that need you"
             }
         )
     }
@@ -32,8 +32,8 @@ class Notifier(private val context: Context, private val store: AppStore) {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val icon = when (kind) {
-            NotifyKind.DONE, NotifyKind.PART -> android.R.drawable.stat_sys_download_done
-            else -> android.R.drawable.stat_notify_error
+            NotifyKind.NEEDS_YOU -> android.R.drawable.stat_notify_error
+            else -> android.R.drawable.stat_sys_download_done
         }
         nm.notify(
             "$kind:$tag", 1,
