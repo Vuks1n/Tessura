@@ -67,8 +67,7 @@ it tells you, and one click installs it; the notice can be switched off in Setti
 
 ### Android
 
-Build the APK from `android/` (see below), or open this repository in a GitHub Codespace, where
-the tools are set up for you. Android 8 or later.
+[Download the latest APK](https://github.com/Vuks1n/tessura/releases/latest/download/Tessura.apk), or build it yourself from `android/` (see below) or in a GitHub Codespace, where the tools are set up for you. Requires Android 8 or later.
 
 ## Build from source
 
