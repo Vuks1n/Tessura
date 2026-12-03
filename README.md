@@ -5,8 +5,7 @@
 Tessura moves games and files from an Android phone to a Windows PC. The phone downloads.
 The PC receives, checks every byte, and unpacks archives by itself.
 
-> **Beta.** Tessura works, but it is young. Expect rough edges, and keep a copy of anything you
-> could not download again. There is no ready-made APK yet: the Android app is built from source.
+> **Beta.** Tessura works, but it is young. Expect rough edges.
 
 ![A game in six parts, received and unpacked](docs/screenshots/receive-done.png)
 
